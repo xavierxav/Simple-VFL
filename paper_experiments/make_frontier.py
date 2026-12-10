@@ -691,7 +691,7 @@ label(ax, "CLIP-L alone, or with CLIP-B,\none upload, no compression", pick(q, "
 label(ax, "logit heads, ~300 messages\n(CLIP-L, DINOv2-g, CLIP-B)", pick(q, "fm_logits", "DINOv2-g")[0], (2.2 * KiB, 87.9), ha="center", color=C["purple"])
 label(ax, "split learning, CLIP-B\n(LoRA / frozen bottoms)", pick(q, "fm_split_lora")[0], (1.5 * MiB, 85.6), ha="center", color=C["orange"])
 label(ax, "encrypted ridge (CKKS)", pick(q, "fm_he", "CLIP-L", "PCA-16")[0], (110 * KiB, 75.9), ha="center")
-label(ax, "split, ResNet-18\n(SplitNN, our recipe)", pick(q, "nf_split", name="VertiBench recipe")[0], (2.5 * MiB, 79.4), ha="right", color=GR)
+label(ax, "split, ResNet-18\n(SplitNN, VertiBench recipe)", pick(q, "nf_split", name="VertiBench recipe")[0], (2.5 * MiB, 79.4), ha="right", color=GR)
 label(ax, "ImageNet ResNet-18 / -50, one upload + PCA", pick(q, "nf_pca", name="ResNet-50", )[0], (5, 74.2), color=GR)
 label(ax, "FedOnce", pick(q, "nf_ssl", name="Noise")[0], (5 * KiB, 79.4), ha="center", color=GR)
 label(ax, "DP uploads", pick(q, "fm_dp", name="PCA-64, DP eps=64")[0], (900, 75.9), ha="center", color="#8c6d31")
@@ -962,7 +962,7 @@ SUMMARY = [  # (approach, party encoder, exchanges, VertiBench point, MILK10k po
     ("\\multicolumn{7}{@{}l}{\\emph{Public foundation encoder}}", None, None, None, None),
     ("Split learning, LoRA", "CLIP-B / DINOv2-B", "every batch", "CLIP-B bottoms, LoRA (split)", "DINOv2-B, LoRA (split)"),
     ("Logit heads", "DINOv2-g, frozen", "every batch", "DINOv2-g, 4-logit MLP per party", "DINOv2-g, 7-logit MLP per party"),
-    ("One upload, frozen FM", "CLIP-L / DINOv2-g$^a$", "once", "CLIP-L, frozen, one upload", "DINOv2-g, frozen, 8 views averaged, late fusion"),
+    ("FedOnce-FM (one upload)", "CLIP-L / DINOv2-g$^a$", "once", "CLIP-L, frozen, one upload", "DINOv2-g, frozen, 8 views averaged, late fusion"),
     ("\\quad + compression, small", "DINOv2-g", "once", "DINOv2-g, PCA-16, 2-bit", "DINOv2-g, PCA x bits up to 64 B (per-fold val. selection)"),
     ("\\quad + compression, knee", "DINOv2-g", "once", "DINOv2-g, PCA-256, 4-bit", "DINOv2-g, PCA x bits up to 768 B (per-fold val. selection)"),
     ("\\quad + encrypted ridge", "CLIP-L / DINOv2-g$^b$", "once$^b$", "CLIP-L, PCA-64, ridge trained under CKKS", "DINOv2-g, full, class-weighted ridge under CKKS"),

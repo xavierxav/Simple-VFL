@@ -148,7 +148,7 @@ rows.append("SplitNN, published~\\cite{wu2024vertibench} & 13 & " + size(4 * K *
 if rep:
     s = rep["last_epoch"]
     tr_gf = 3 * r18 * 50 / 1e9 if r18 else None  # per training image and party: 50 epochs x (forward + backward)
-    rows.append(row("SplitNN, VertiBench recipe (our run)", 13, size(4 * K * 512 * 50), tr_gf, np.mean(rep["secs_per_seed"]) / 60, s))
+    rows.append(row("SplitNN, VertiBench recipe (reproduced)", 13, size(4 * K * 512 * 50), tr_gf, np.mean(rep["secs_per_seed"]) / 60, s))
     macro("reproAcc", f1(s["acc"]))
     macro("reproStd", f1(sd(s, "acc")))
     macro("reproBest", f1(rep["best_epoch_on_test"]["acc"]))

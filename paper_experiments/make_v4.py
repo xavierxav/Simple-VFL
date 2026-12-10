@@ -89,6 +89,14 @@ for suf, tag in (("", "Les"), ("_demo", "")):
     macro(f"mdSplitRin{tag}FOne", get(sp, "resnet18_in", "f1"))
     macro(f"mdSplitR{tag}FOne", get(sp, "resnet18", "f1"))
 mdl, mdd = load("milk_rounds_analysis.json"), md
+# MILK10k logit heads against one upload of the same encoder's features with the concatenation head (milk_frontier.json)
+mf = load("milk_frontier.json") or {}
+lg = {e: v["heads"] for e, v in mf.items() if isinstance(v, dict) and any(k.startswith("clin+derm|logits") for k in v.get("heads", {}))}
+if lg:
+    be = max(lg, key=lambda e: next(v["f1"] for k, v in lg[e].items() if k.startswith("clin+derm|logits")))
+    macro("mkLogitSameEncUpload", get(lg[be], "clin+derm|mlp2|bal", "f1"))
+else:
+    macro("mkLogitSameEncUpload", None)
 macro("mdSplitLesFOne", get(mdl, "split", "final_f1"))
 
 # ---------------------------------------------------------------- WorldStrat parity (stage 28)
