@@ -392,6 +392,19 @@ for k, fam, lab in (("resnet18", "nf_split", "ResNet-18, scratch (split)"), ("re
         cost_note="bytes_per_train_sample x training share of the passes, as tab_freeze", msgs=msgs_split(E, nb),
         msgs_rule=f"{E} epochs x ({nb:g} batches of {BS_MILK} x 2 + 1 validation pass) (s11 / pe_split)",
         gflops=3 * GF[fk] * E if fk in GF else None, gflops_rule=f"3 x forward x epochs (rule of tab_main), forward of {fk}")
+# one-shot, party-side self-supervised training on MILK10k (s11 fedonce, lesion folds): ResNet-18 from scratch on 128 px RGB images
+mfo = load("milk_fedonce.json") or {}
+for k, lab in (("nat", "FedOnce, Noise As Targets"), ("simclr", "FedOnce, SimCLR")):
+    s = mfo.get(k)
+    if not s:
+        continue
+    ft = GF.get("fedonce_rgb_train_128px")  # RGB ResNet-18 + SimCLR projection, 128 px; the NAT projection (512 -> 64) differs by < 0.1 %
+    views = 1 if k == "nat" else 2
+    add(MK, lab, "nf_ssl", s, "f1", s["bytes_per_sample"], 1, "local SSL pre-training (no interaction)", "plain features (local SSL encoder)",
+        f"milk_fedonce.json:{k}", table="tab_samefolds.tex", encoder="ResNet-18, own data",
+        cost_note="K x feature_dim x 2 (fp16); encoders pre-trained on all lesions (transductive)",
+        gflops=s["epochs"] * views * 3 * ft + ft if ft else None,
+        gflops_rule=f"{s['epochs']} epochs x {views} view(s) x 3 x forward (128 px) + 1 forward (128 px); s25 FLOPs of the RGB SimCLR encoder")
 for k, mt in (("dinov2_b_frozen", "srFrozenB"), ("clip_b16_frozen", "srFrozenCb")):
     s = msplit2.get(k)
     if not s:
@@ -958,7 +971,7 @@ SUMMARY = [  # (approach, party encoder, exchanges, VertiBench point, MILK10k po
     ("\\multicolumn{7}{@{}l}{\\emph{No foundation model}}", None, None, None, None),
     ("Split learning$^c$", "ResNet-18, random init.", "every batch", "SplitNN, VertiBench recipe (ResNet-18, 13 bands)", "ResNet-18, scratch (split)"),
     ("Split learning", "ResNet-18, ImageNet", "every batch", "SplitNN, our recipe, ImageNet init. (RGB)", "ResNet-18, ImageNet (split)"),
-    ("FedOnce", "trained by each party", "once", "FedOnce, SimCLR (13 bands)", None),
+    ("FedOnce", "trained by each party", "once", "FedOnce, SimCLR (13 bands)", "FedOnce, SimCLR"),
     ("\\multicolumn{7}{@{}l}{\\emph{Public foundation encoder}}", None, None, None, None),
     ("Split learning, LoRA", "CLIP-B / DINOv2-B", "every batch", "CLIP-B bottoms, LoRA (split)", "DINOv2-B, LoRA (split)"),
     ("Logit heads", "DINOv2-g, frozen", "every batch", "DINOv2-g, 4-logit MLP per party", "DINOv2-g, 7-logit MLP per party"),

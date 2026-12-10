@@ -148,11 +148,11 @@ def cell(name):
     return f"\\{name}" if name else "--"
 
 
-ROWS = [  # (group, method, encoder, sequential messages, VertiBench site folds acc, WorldStrat IPCC F1, MILK10k F1)
+ROWS = [  # (group, method, encoder, sequential messages (range over the benchmarks: s26/s28/s29 JSON, frontier_points.csv), VertiBench site folds acc, WorldStrat IPCC F1, MILK10k F1)
     ("Without a foundation encoder", None),
-    ("SplitNN, VertiBench recipe", "ResNet-18, scratch", "$\\sim$5{,}000", "sfSnAcc", "wpSplitVbFOne", None),
-    ("Split learning", "ResNet-18, scratch", "$\\sim$1{,}000", None, "wpSplitRFOne", "mkSplitRFOne"),
-    ("Split learning", "ResNet-18, ImageNet", "$\\sim$1{,}000", "sxRinAcc", "wpSplitRinFOne", "frMilkBestNonFound"),
+    ("SplitNN, VertiBench recipe", "ResNet-18, scratch", "$\\sim$10{,}000", "sfSnAcc", "wpSplitVbFOne", None),
+    ("Split learning", "ResNet-18, scratch", "2{,}300--3{,}000", None, "wpSplitRFOne", "mkSplitRFOne"),
+    ("Split learning", "ResNet-18, ImageNet", "1{,}500--2{,}000", "sxRinAcc", "wpSplitRinFOne", "frMilkBestNonFound"),
     ("FedOnce, Noise As Targets", "ResNet-18, own data", "1", "sxNatAcc", "wpNatFOne", "mkNatFOne"),
     ("FedOnce, SimCLR", "ResNet-18, own data", "1", "sxSimclrAcc", "wpSimclrFOne", "mkSimclrFOne"),
     ("FedOnce-FM: one upload of frozen features", None),
@@ -160,8 +160,8 @@ ROWS = [  # (group, method, encoder, sequential messages, VertiBench site folds 
     ("64 bytes per sample (PCA)", "DINOv2-g$^a$", "1", "sfPrimAcc", "wpNestedFOne", "mkSixtyFourFOne"),
     ("Full features", "CLIP-L / DINOv2-g", "1", "sfClipAcc", "wpClipLFOne", "frMilkBestOneShot"),
     ("Interaction with a foundation encoder", None),
-    ("Logit heads", "CLIP-L / DINOv2-g", "$\\sim$300", "sxLgClipAcc", "wpLogitsFOne", "frMilkLogitBest"),
-    ("Split learning, LoRA", "CLIP-B / DINOv2-B", "$\\sim$1{,}000", "sxLoraAcc", "wpLoraFOne", "frMilkBest"),
+    ("Logit heads", "CLIP-L / DINOv2-g", "200--300", "sxLgClipAcc", "wpLogitsFOne", "frMilkLogitBest"),
+    ("Split learning, LoRA", "CLIP-B / DINOv2-B", "750--1{,}700", "sxLoraAcc", "wpLoraFOne", "frMilkBest"),
 ]
 lines = []
 for r in ROWS:
