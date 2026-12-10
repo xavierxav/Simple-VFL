@@ -1,4 +1,4 @@
-% Fig. 1: split learning, FedOnce and our protocol (FedOnce with a frozen public foundation encoder and optional local PCA)
+% Fig. 1: split learning, FedOnce and the one-upload protocol (FedOnce with a frozen public foundation encoder and optional local PCA)
 \begin{figure}[t]
 \centering
 \resizebox{\linewidth}{!}{%
@@ -37,9 +37,9 @@
 \node at (0,0.4) {\dots};
 \node[note] at (0,-1.2) {one message per party;\\each party trains its own encoder};
 \end{scope}
-% ---------------------------------------------------------------- (c) ours
+% ---------------------------------------------------------------- (c) one upload of frozen foundation features
 \begin{scope}[xshift=8.3cm]
-\node[font=\small\bfseries, anchor=west] at (-1.95,3.7) {(c) Ours};
+\node[font=\small\bfseries, anchor=west] at (-1.95,3.7) {(c) FedOnce, frozen FM};
 \node[srv] (sc) at (0,2.9) {label owner\\trains a head, alone};
 \foreach \x/\n in {-1.0/1, 1.0/$K$} {
   \node[img] (ic\n) at (\x,0) {images};

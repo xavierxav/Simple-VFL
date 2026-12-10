@@ -148,8 +148,8 @@ NAME = {"dinov2_g_224": "DINOv2-g", "dinov2_l_224": "DINOv2-L", "dinov2_b_224": 
 
 # ------------------------------------------------------------------ families: (label, marker, colour, uses foundation)
 FAM = {
-    "fm_oneshot": ("one upload, frozen (ours)", "o", C["blue"], True),
-    "fm_pca": ("one upload + local PCA (ours)", "o", C["green"], True),
+    "fm_oneshot": ("one upload, frozen", "o", C["blue"], True),
+    "fm_pca": ("one upload + local PCA", "o", C["green"], True),
     "fm_logits": ("logit heads", "D", C["purple"], True),
     "fm_split_frozen": ("split, frozen bottoms", "v", C["orange"], True),
     "fm_split_lora": ("split, LoRA", "^", C["orange"], True),
@@ -686,8 +686,8 @@ axs[1].set_xlabel("bytes exchanged per training sample, all parties, both direct
 # direct labels; positions in data coordinates, chosen in empty areas of each panel
 G, GR = C["green"], "#555555"
 ax, q = axs[0], f1_points(VB)
-label(ax, "ours: DINOv2-g, one upload + local PCA\n(one dot per byte budget)", pick(q, "fm_pca", "DINOv2-g", "PCA-32, 4-bit")[0], (5, 86.3), color=G)
-label(ax, "ours: CLIP-L alone, or with CLIP-B,\none upload, no compression", pick(q, "fm_oneshot", name="CLIP-L + CLIP-B")[0], (220 * KiB, 87.9), ha="center", color=C["blue"])
+label(ax, "DINOv2-g, one upload + local PCA\n(one dot per byte budget)", pick(q, "fm_pca", "DINOv2-g", "PCA-32, 4-bit")[0], (5, 86.3), color=G)
+label(ax, "CLIP-L alone, or with CLIP-B,\none upload, no compression", pick(q, "fm_oneshot", name="CLIP-L + CLIP-B")[0], (220 * KiB, 87.9), ha="center", color=C["blue"])
 label(ax, "logit heads, ~300 messages\n(CLIP-L, DINOv2-g, CLIP-B)", pick(q, "fm_logits", "DINOv2-g")[0], (2.2 * KiB, 87.9), ha="center", color=C["purple"])
 label(ax, "split learning, CLIP-B\n(LoRA / frozen bottoms)", pick(q, "fm_split_lora")[0], (1.5 * MiB, 85.6), ha="center", color=C["orange"])
 label(ax, "encrypted ridge (CKKS)", pick(q, "fm_he", "CLIP-L", "PCA-16")[0], (110 * KiB, 75.9), ha="center")
@@ -696,9 +696,9 @@ label(ax, "ImageNet ResNet-18 / -50, one upload + PCA", pick(q, "nf_pca", name="
 label(ax, "FedOnce", pick(q, "nf_ssl", name="Noise")[0], (5 * KiB, 79.4), ha="center", color=GR)
 label(ax, "DP uploads", pick(q, "fm_dp", name="PCA-64, DP eps=64")[0], (900, 75.9), ha="center", color="#8c6d31")
 ax, q = axs[1], f1_points(MK)
-label(ax, "ours: CLIP-L, one upload + PCA (dashed)", pick(q, "fm_pca", "CLIP-L", "up to 8 B")[0], (9, 43.6), color=G)
-label(ax, "ours: DINOv2-g, one upload\n+ PCA (solid)", pick(q, "fm_pca", "DINOv2-g", "up to 256 B")[0], (40, 60.2), ha="center", color=G)
-label(ax, "ours: one upload, late fusion\n(DINOv2-g / DINOv2-B)", pick(q, "fm_oneshot", name="DINOv2-g, frozen, 8 views")[0], (1.3 * KiB, 64.0), ha="center", color=C["blue"])
+label(ax, "CLIP-L, one upload + PCA (dashed)", pick(q, "fm_pca", "CLIP-L", "up to 8 B")[0], (9, 43.6), color=G)
+label(ax, "DINOv2-g, one upload\n+ PCA (solid)", pick(q, "fm_pca", "DINOv2-g", "up to 256 B")[0], (40, 60.2), ha="center", color=G)
+label(ax, "one upload, late fusion\n(DINOv2-g / DINOv2-B)", pick(q, "fm_oneshot", name="DINOv2-g, frozen, 8 views")[0], (1.3 * KiB, 64.0), ha="center", color=C["blue"])
 label(ax, "logit heads (4 encoders)", pick(q, "fm_logits", "CLIP-B")[0], (300, 50.6), ha="center", color=C["purple"])
 label(ax, "split learning, ViT-B bottoms\n(LoRA / fine-tuned / frozen)", pick(q, "fm_split_lora", name="DINOv2-B")[0], (1.1 * MiB, 60.4), ha="center", color=C["orange"])
 label(ax, "encrypted ridge (CKKS)", pick(q, "fm_he", "DINOv2-g", "PCA-16")[0], (13 * KiB, 42.6), ha="left")
@@ -962,7 +962,7 @@ SUMMARY = [  # (approach, party encoder, exchanges, VertiBench point, MILK10k po
     ("\\multicolumn{7}{@{}l}{\\emph{Public foundation encoder}}", None, None, None, None),
     ("Split learning, LoRA", "CLIP-B / DINOv2-B", "every batch", "CLIP-B bottoms, LoRA (split)", "DINOv2-B, LoRA (split)"),
     ("Logit heads", "DINOv2-g, frozen", "every batch", "DINOv2-g, 4-logit MLP per party", "DINOv2-g, 7-logit MLP per party"),
-    ("One upload (ours)", "CLIP-L / DINOv2-g$^a$", "once", "CLIP-L, frozen, one upload", "DINOv2-g, frozen, 8 views averaged, late fusion"),
+    ("One upload, frozen FM", "CLIP-L / DINOv2-g$^a$", "once", "CLIP-L, frozen, one upload", "DINOv2-g, frozen, 8 views averaged, late fusion"),
     ("\\quad + compression, small", "DINOv2-g", "once", "DINOv2-g, PCA-16, 2-bit", "DINOv2-g, PCA x bits up to 64 B (per-fold val. selection)"),
     ("\\quad + compression, knee", "DINOv2-g", "once", "DINOv2-g, PCA-256, 4-bit", "DINOv2-g, PCA x bits up to 768 B (per-fold val. selection)"),
     ("\\quad + encrypted ridge", "CLIP-L / DINOv2-g$^b$", "once$^b$", "CLIP-L, PCA-64, ridge trained under CKKS", "DINOv2-g, full, class-weighted ridge under CKKS"),
