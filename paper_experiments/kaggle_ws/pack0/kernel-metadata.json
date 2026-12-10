@@ -1,0 +1,15 @@
+{
+  "id": "xavierdesprez/simple-vfl-ws-pack0",
+  "title": "Simple-VFL WS pack0",
+  "code_file": "ws_pack_kernel.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": ["jucor1/worldstrat"],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "model_sources": []
+}
