@@ -119,6 +119,16 @@ for tag, key in WS.items():
     macro(f"wp{tag}DFOneLo", ci[0])
     macro(f"wp{tag}DFOneHi", ci[1])
     macro(f"wp{tag}DAcc", get(c, "d_acc"))
+    ca = get(c, "d_acc_ci") or [None, None]
+    macro(f"wp{tag}DAccLo", ca[0])
+    macro(f"wp{tag}DAccHi", ca[1])
+macro("wpNAreas", get(wp, "n_areas"), "{:,}")
+macro("wpNSites", get(wp, "n_sites"), "{:,}")
+for tag, rec in (("SplitVb", "vb"), ("SplitRin", "r18in"), ("SplitR", "r18"), ("Lora", "clipb_lora")):  # costs, mean over folds
+    js = [load(f"ws_par_split_{rec}_f{k}.json") for k in range(5)]
+    js = [j for j in js if j and j.get("done")]
+    macro(f"wp{tag}Msgs", sum(j["messages_total"] for j in js) / len(js) if len(js) == 5 else None, "{:,.0f}")
+    macro(f"wp{tag}KiB", sum(j["bytes_total_per_train_sample"] for j in js) / len(js) / 1024 if len(js) == 5 else None, "{:,.0f}")
 
 
 # ---------------------------------------------------------------- same-fold table (Table tab:samefolds)
