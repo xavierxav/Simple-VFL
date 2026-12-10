@@ -598,5 +598,119 @@
    "non_inferior_f1": false,
    "superior_f1": false
   }
+ },
+ "vs_clip_l14_upload": {
+  "split_clipb_lora": {
+   "d_acc": -0.9681528662420362,
+   "d_acc_ci": [
+    -2.097018696311253,
+    0.18053351668012596
+   ],
+   "d_f1": -2.2091281522259862,
+   "d_f1_ci": [
+    -4.724012002670563,
+    0.21756779904190832
+   ],
+   "non_inferior_acc": false,
+   "superior_acc": false,
+   "non_inferior_f1": false,
+   "superior_f1": false
+  },
+  "split_r18": {
+   "d_acc": -9.019108280254784,
+   "d_acc_ci": [
+    -10.690872415532027,
+    -7.309549028818603
+   ],
+   "d_f1": -8.55079929196404,
+   "d_f1_ci": [
+    -11.51051334264814,
+    -5.326284927664877
+   ],
+   "non_inferior_acc": false,
+   "superior_acc": false,
+   "non_inferior_f1": false,
+   "superior_f1": false
+  },
+  "split_r18in": {
+   "d_acc": -6.191082802547768,
+   "d_acc_ci": [
+    -7.701990821113184,
+    -4.6891152604484825
+   ],
+   "d_f1": -9.230293929923988,
+   "d_f1_ci": [
+    -11.9494004213927,
+    -6.427774964057022
+   ],
+   "non_inferior_acc": false,
+   "superior_acc": false,
+   "non_inferior_f1": false,
+   "superior_f1": false
+  },
+  "split_vb": {
+   "d_acc": 1.0700636942675175,
+   "d_acc_ci": [
+    -0.4431476216944211,
+    2.5829323879463004
+   ],
+   "d_f1": -3.1628956214850135,
+   "d_f1_ci": [
+    -7.228692180559257,
+    1.181615406757768
+   ],
+   "non_inferior_acc": true,
+   "superior_acc": false,
+   "non_inferior_f1": false,
+   "superior_f1": false
+  },
+  "onepass_clip_l14|logits": {
+   "d_acc": 0.5605095541401255,
+   "d_acc_ci": [
+    -0.10008007384329254,
+    1.2380068109642077
+   ],
+   "d_f1": 0.03964433485738539,
+   "d_f1_ci": [
+    -1.6106444814407828,
+    1.5730335070927293
+   ],
+   "non_inferior_acc": true,
+   "superior_acc": false,
+   "non_inferior_f1": true,
+   "superior_f1": false
+  },
+  "fedonce_nat": {
+   "d_acc": -6.29299363057325,
+   "d_acc_ci": [
+    -7.877521722128329,
+    -4.726432057539184
+   ],
+   "d_f1": -5.295841422129328,
+   "d_f1_ci": [
+    -8.048098339184314,
+    -2.4087559816243638
+   ],
+   "non_inferior_acc": false,
+   "superior_acc": false,
+   "non_inferior_f1": false,
+   "superior_f1": false
+  },
+  "fedonce_simclr": {
+   "d_acc": -5.29936305732484,
+   "d_acc_ci": [
+    -6.730028737839017,
+    -3.903409792380488
+   ],
+   "d_f1": -5.773814829128703,
+   "d_f1_ci": [
+    -9.043921163827706,
+    -2.2167016871216707
+   ],
+   "non_inferior_acc": false,
+   "superior_acc": false,
+   "non_inferior_f1": false,
+   "superior_f1": false
+  }
  }
 }
