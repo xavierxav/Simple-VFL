@@ -1,6 +1,6 @@
 """Kaggle T4 x2 kernel: stage 28 runs on the packed WorldStrat arrays (kernel outputs of simple-vfl-ws-pack0/1).
 PLAN A: GPU 0 frozen features -> one-upload heads -> SplitNN (VB recipe) folds 0-2; GPU 1 CLIP-B LoRA split folds 0-4 ->
-SplitNN fold 3.  PLAN B: GPU 0 ResNet-18 scratch split folds 0-4 -> SplitNN fold 4; GPU 1 ImageNet ResNet-18 split folds
+SplitNN fold 3.  PLAN C: CLIP-B LoRA split folds 0-2 (GPU 0) and 3-4 (GPU 1).  PLAN B: GPU 0 ResNet-18 scratch split folds 0-4 -> SplitNN fold 4; GPU 1 ImageNet ResNet-18 split folds
 0-4 -> FedOnce NAT -> FedOnce SimCLR.  Results and logs in /kaggle/working (features too, plan A)."""
 
 import glob
@@ -28,6 +28,7 @@ def run(cmd, **kw):
 run(["git", "clone", "-q", "--depth", "1", "--branch", BR, "https://github.com/xavierxav/Simple-VFL.git", REPO])
 print(run(["git", "-C", REPO, "log", "--oneline", "-1"], capture_output=True, text=True).stdout, flush=True)
 run([sys.executable, "-m", "pip", "install", "-q", "peft"])
+run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)  # peft refuses Kaggle's old torchao; not needed
 run("nvidia-smi --query-gpu=name,memory.total --format=csv; free -g | head -2; df -h /tmp | tail -1", shell=True)
 need = ["spot448.npy", "s2_0.npy", "s2_1.npy", "spot_seen.npy", "s2_0_seen.npy", "s2_1_seen.npy", "spot_stretch.npz"]
 for name in need:
@@ -47,6 +48,9 @@ F5 = ["--folds", "0,1,2,3,4"]
 if PLAN == "A":
     plans = {0: [("feats", ["feats"]), ("onepass", ["onepass"]), ("vb_012", ["split", "--recipe", "vb", "--folds", "0,1,2"])],
              1: [("lora", ["split", "--recipe", "clipb_lora"] + F5), ("vb_3", ["split", "--recipe", "vb", "--folds", "3"])]}
+elif PLAN == "C":  # rerun of the LoRA split alone (plan A's failed on Kaggle's torchao)
+    plans = {0: [("lora_012", ["split", "--recipe", "clipb_lora", "--folds", "0,1,2"])],
+             1: [("lora_34", ["split", "--recipe", "clipb_lora", "--folds", "3,4"])]}
 else:
     plans = {0: [("r18", ["split", "--recipe", "r18"] + F5), ("vb_4", ["split", "--recipe", "vb", "--folds", "4"])],
              1: [("r18in", ["split", "--recipe", "r18in"] + F5), ("fedonce_nat", ["fedonce", "--method", "nat"]),

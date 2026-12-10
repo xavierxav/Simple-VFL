@@ -3,6 +3,7 @@ for lesions of one patient (MILK10k publishes no patient identifier).
 
 prepare (s11) -> GPU 0: frozen features (DINOv2-g, DINOv2-B) -> one-upload heads -> split learning with ResNet-18
 (ImageNet, then scratch; s11 recipe);  GPU 1: logged DINOv2-B LoRA split learning (s27 split, all folds).
+Version 2 (MILK_DEMO_PART=lora, the default) runs only the LoRA split, whose version-1 run failed on torchao.
 Results: milk_heads_demo.json, milk_split_demo.json, milk_rounds_split_demo.json (+ probabilities) in /kaggle/working.
 """
 
@@ -31,6 +32,7 @@ if not os.path.isdir(os.path.join(REPO, ".git")):
     run(["git", "clone", "-q", "--depth", "1", "--branch", BR, "https://github.com/xavierxav/Simple-VFL.git", REPO])
 print(run(["git", "-C", REPO, "log", "--oneline", "-1"], capture_output=True, text=True).stdout, flush=True)
 run([sys.executable, "-m", "pip", "install", "-q", "peft"])
+run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)  # peft refuses Kaggle's old torchao; not needed
 run("nvidia-smi --query-gpu=name,memory.total --format=csv; free -g | head -2; df -h /tmp | tail -1", shell=True)
 
 CWD = os.path.join(REPO, "paper_experiments")
@@ -54,7 +56,10 @@ def chain(name, stages, gpu):
 A = [("features", S11, ["features", "--encoders", "dinov2_g,dinov2_b"]), ("heads", S11, ["heads", "--encoders", "dinov2_g,dinov2_b"]),
      ("split_resnet", S11, ["split", "--kinds", "resnet18_in,resnet18"])]
 B = [("lora_split", S27, ["split", "--folds", "0,1,2,3,4"])]
-procs = [chain("gpu0", A, 0), chain("gpu1", B, 1 if n_gpu >= 2 else 0)] if n_gpu >= 2 else [chain("gpu0", A + B, 0)]
+if os.environ.get("MILK_DEMO_PART", "lora") == "lora":  # version 2: heads and ResNet splits came from version 1
+    procs = [chain("gpu0", B, 0)]
+else:
+    procs = [chain("gpu0", A, 0), chain("gpu1", B, 1 if n_gpu >= 2 else 0)] if n_gpu >= 2 else [chain("gpu0", A + B, 0)]
 while any(q.poll() is None for q in procs):
     time.sleep(300)
     for lg in sorted(glob.glob(os.path.join(LOGS, "*.log"))):
