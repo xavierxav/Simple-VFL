@@ -123,6 +123,17 @@ for tag, key in WS.items():
     ca = get(c, "d_acc_ci") or [None, None]
     macro(f"wp{tag}DAccLo", ca[0])
     macro(f"wp{tag}DAccHi", ca[1])
+for tag, key in (("Lora", "split_clipb_lora"), ("SplitVb", "split_vb"), ("Logits", "onepass_clip_l14|logits")):  # vs one upload of CLIP-L
+    c = get(wp, "vs_clip_l14_upload", key)
+    macro(f"wp{tag}VsUpFOne", get(c, "d_f1"))
+    macro(f"wp{tag}VsUpFOneAbs", abs(c["d_f1"]) if c else None)
+    ci = get(c, "d_f1_ci") or [None, None]
+    macro(f"wp{tag}VsUpFOneLo", ci[0])
+    macro(f"wp{tag}VsUpFOneHi", ci[1])
+    macro(f"wp{tag}VsUpAcc", get(c, "d_acc"))
+    ca = get(c, "d_acc_ci") or [None, None]
+    macro(f"wp{tag}VsUpAccLo", ca[0])
+    macro(f"wp{tag}VsUpAccHi", ca[1])
 macro("wpNAreas", get(wp, "n_areas"), "{:,}")
 macro("wpNSites", get(wp, "n_sites"), "{:,}")
 for tag, rec in (("SplitVb", "vb"), ("SplitRin", "r18in"), ("SplitR", "r18"), ("Lora", "clipb_lora")):  # costs, mean over folds

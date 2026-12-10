@@ -814,16 +814,15 @@ def analysis(rdir):
         return 100 * (pred == y[idx]).mean(), 100 * f1_score(y[idx], pred, average="macro", labels=list(range(C)))
 
     out["scores"] = {k: dict(zip(("acc", "f1"), score(P, np.arange(len(y))))) for k, P in oof.items()}
-    ref = "split_vb"
-    if ref in oof:
-        rng = np.random.default_rng(0)
-        members = [np.where(grp == s)[0] for s in range(grp.max() + 1)]
-        draws = [np.concatenate([members[s] for s in rng.integers(0, len(members), len(members))]) for _ in range(10000)]
+    rng = np.random.default_rng(0)
+    members = [np.where(grp == s)[0] for s in range(grp.max() + 1)]
+    draws = [np.concatenate([members[s] for s in rng.integers(0, len(members), len(members))]) for _ in range(10000)]
+
+    def compare(ref, keys):  # paired site bootstrap of score(k) - score(ref)
         pr = oof[ref]
         cmp = {}
-        for k, P in oof.items():
-            if k == ref or k.startswith("onepass_grid_"):
-                continue
+        for k in keys:
+            P = oof[k]
             d = [np.subtract(score(P, ix), score(pr, ix)) for ix in draws]
             d = np.array(d)
             full = np.subtract(score(P, np.arange(len(y))), score(pr, np.arange(len(y))))
@@ -831,8 +830,14 @@ def analysis(rdir):
             cmp[k] = {"d_acc": float(full[0]), "d_acc_ci": [float(lo[0]), float(hi[0])], "d_f1": float(full[1]), "d_f1_ci": [float(lo[1]), float(hi[1])],
                       "non_inferior_acc": bool(lo[0] > -MARGIN), "superior_acc": bool(lo[0] > 0),
                       "non_inferior_f1": bool(lo[1] > -MARGIN_F1), "superior_f1": bool(lo[1] > 0)}
-            print(f"{k:45s} dacc {full[0]:+.2f} [{lo[0]:+.2f},{hi[0]:+.2f}] df1 {full[1]:+.2f} [{lo[1]:+.2f},{hi[1]:+.2f}]", flush=True)
-        out["vs_splitnn_vb"] = cmp
+            print(f"{k:45s} vs {ref}: dacc {full[0]:+.2f} [{lo[0]:+.2f},{hi[0]:+.2f}] df1 {full[1]:+.2f} [{lo[1]:+.2f},{hi[1]:+.2f}]", flush=True)
+        return cmp
+
+    if "split_vb" in oof:
+        out["vs_splitnn_vb"] = compare("split_vb", [k for k in oof if k != "split_vb" and not k.startswith("onepass_grid_")])
+    up = "onepass_clip_l14|spot+s2"
+    if up in oof:  # does any multi-message method beat one upload of CLIP-L features?
+        out["vs_clip_l14_upload"] = compare(up, [k for k in oof if k.startswith(("split_", "fedonce_")) or k == "onepass_clip_l14|logits"])
     json.dump(out, open(os.path.join(rdir, "ws_par_analysis.json"), "w"), indent=1)
 
 

@@ -3,7 +3,13 @@
  "margin_f1_points": 2.0,
  "n_areas": 3925,
  "n_sites": 3446,
- "split_clipb_lora_folds_done": [],
+ "split_clipb_lora_folds_done": [
+  0,
+  1,
+  2,
+  3,
+  4
+ ],
  "split_r18_folds_done": [
   0,
   1,
@@ -26,6 +32,10 @@
   4
  ],
  "scores": {
+  "split_clipb_lora": {
+   "acc": 74.72611464968153,
+   "f1": 56.30330541694808
+  },
   "split_r18": {
    "acc": 66.67515923566879,
    "f1": 49.961634277210024
@@ -236,6 +246,22 @@
   }
  },
  "vs_splitnn_vb": {
+  "split_clipb_lora": {
+   "d_acc": -2.0382165605095537,
+   "d_acc_ci": [
+    -3.559709827517285,
+    -0.49823751199160277
+   ],
+   "d_f1": 0.9537674692590272,
+   "d_f1_ci": [
+    -3.1477414400699377,
+    5.0697569302271175
+   ],
+   "non_inferior_acc": false,
+   "superior_acc": false,
+   "non_inferior_f1": false,
+   "superior_f1": false
+  },
   "split_r18": {
    "d_acc": -10.089171974522301,
    "d_acc_ci": [
