@@ -56,7 +56,7 @@ Encoder & Params & GFLOPs & $d$ & Acc. (\%) & F1 (\%) & Linear acc. (\%)\\
 
 \section{Compression grid}\label{app:pca}
 
-This appendix supports contribution C1: it gives the full grid of local PCA and quantisation from which the main text takes the knee of the frontier, and the limits of compressing without coordination.
+This appendix details the compression of the upload: the full grid of local PCA and quantisation from which the main text takes the knee of the frontier, and the limits of compressing without coordination.
 
 \paragraph{Protocol.}
 Because the encoder is frozen, each party can fit a PCA on its own training features (keeping $d'\le d$ components; the basis stays with the party) and quantise every coordinate uniformly to $b$ bits between its 1st and 99th training percentiles. The label owner trains the head on the de-quantised values. No labels, shared basis or coordination are needed, but the samples must still be aligned across parties; the few hundred bytes of quantiser bounds that each party sends once are not counted.
@@ -92,7 +92,7 @@ $d'$ & $b$ & Upload & Val.\ acc.\ (\%) & Test acc.\ (\%) & AUC (\%)\\
 
 \section{VertiBench audit}\label{app:audit}
 
-This appendix supports contribution C2: it details the audit of the official VertiBench Satellite split and the paired tests behind the comparisons with SplitNN in the main text.
+This appendix supports contribution C1: it details the audit of the official VertiBench Satellite split and the paired tests behind the comparisons with SplitNN in the main text.
 
 \paragraph{Mapping to source areas.}
 Image fingerprints match \auMapTrain{} training and \auMapTest{} test samples to distinct WorldStrat areas (5th-percentile correlation \auScore); \auMapOverlap{} areas appear in both splits.
@@ -138,7 +138,7 @@ Split learning, CLIP-B LoRA & \auLoraAll & \auLoraSib & \auLoraNoSib & $\pairSnL
 
 \section{MILK10k details}\label{app:milk}
 
-This appendix supports contribution C1: it gives the party combinations, fusion heads and regularisation checks behind the frozen MILK10k rows of Table~\ref{tab:freeze}, and the same-recipe comparison of frozen and adapted backbones. Figure~\ref{fig:frontier-axes}d--f places the MILK10k points on the other axes of the cost accounting.
+This appendix supports contributions C2 and C3: it gives the party combinations, fusion heads and regularisation checks behind the frozen MILK10k rows of Table~\ref{tab:freeze}, and the same-recipe comparison of frozen and adapted backbones. Figure~\ref{fig:frontier-axes}d--f places the MILK10k points on the other axes of the cost accounting.
 
 \begin{table}[tbp]
 \caption{MILK10k, all methods (2 parties, 5 folds, class-balanced loss). Split learning trains the bottoms with the server's gradients; one-upload rows use frozen features and an MLP head (concatenation, or late fusion on features averaged over 8 rotations and flips). Upload per training sample: over all training epochs for split learning (30 for ResNet-18 from scratch, 20 from ImageNet, 10 for ViTs), once for one upload. Time: minutes per fold (one upload: encoding, estimated).}\label{tab:freeze}
@@ -216,7 +216,7 @@ Head & DINOv2-g & CLIP-L & MONET\\
 
 \section{WorldStrat: two sensors}\label{app:ws}
 
-This appendix supports contribution C2: it reports a third natural partition, with genuinely different sensors, on which the two parties complement each other little once the folds are grouped by site.
+This appendix supports contribution C1: it details the two-sensor WorldStrat benchmark, on which the two parties complement each other little once the folds are grouped by site, and the one-upload variants behind the WorldStrat column of Table~\ref{tab:samefolds}.
 
 \paragraph{Task.}
 From the WorldStrat release~\cite{cornebise2022worldstrat} we build a two-party task on its \wsIpccN{} usable areas of $1.58\times1.58$\,km: party A holds the SPOT 6/7 pan-sharpened image (RGB, 1.5\,m, $1050\times1050$ pixels), party B the 16 Sentinel-2 L1C revisits (13 bands, 10\,m). The label owner holds one of three labels of the release metadata, all read at the centre of the area: the LCCS land-cover class of the 300\,m pixel of a global land-cover map~\cite{esa2017cci} (the 18 classes with at least 40 areas), its coarser IPCC category (7 classes), and the degree of urbanisation of the 1\,km SMOD cell (8 classes, from rural very-low-density to urban centre~\cite{pesaresi2019ghsl}). A label therefore describes only the centre of the image (4\,\% of its area for LCCS and IPCC); the parties also encode centre crops of 336\,m and 1\,km. To vary the information held by A, its image is degraded to 3, 6 and 10\,m before encoding, or cut into 16 full-resolution tiles of 262\,px whose features are averaged. Party B encodes every revisit as three composites (RGB, near- and short-wave infrared) and uploads, per composite, the mean over the 16 revisits or over the 8 least cloudy ones (ranked by a locally computed cloud score), possibly with the temporal standard deviation; for a set head it uploads all 16 vectors. The loss is class-balanced and macro F1 is the metric.
@@ -270,7 +270,7 @@ Configuration & S2 vectors & IPCC & LCCS & SMOD\\
 
 \section{Classic split benchmarks}\label{app:classic}
 
-This appendix supports contribution C2 by showing why natural benchmarks are needed: on the classic CIFAR and ModelNet40 splits, the gains of a single upload of frozen features mostly measure pre-training.
+This appendix supports contribution C1 by showing why natural benchmarks are needed: on the classic CIFAR and ModelNet40 splits, the gains of a single upload of frozen features mostly measure pre-training.
 
 \paragraph{Splits.}
 CIFAR-10/100~\cite{krizhevsky2009cifar} are split as in the papers we compare with: top/bottom halves ($K=2$) and $16\times16$ quadrants ($K=4$) as in VFLAIR~\cite{zou2024vflair} and FedOnce~\cite{wu2022fedonce}, and left/right halves with only $N_o\in\{256,\dots,2048\}$ aligned labelled samples as in Sun et al.~\cite{sun2023oneshotvfl}. Halves are upsampled by 7 ($16\times32\to112\times224$) and quadrants by 14 ($16\times16\to224\times224$), so four quadrants are encoded with four times as many tokens as two halves ($4\times256$ against $2\times128$). ModelNet40~\cite{wu2015modelnet} uses 12 rendered views per object~\cite{su2015mvcnn} (9{,}843 training and 2{,}468 test objects), one view per party ($K=12$) or three per party ($K=4$). We quote the published numbers of the original papers, including VIMADMM~\cite{xie2024vimadmm}.
