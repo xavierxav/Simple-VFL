@@ -17,21 +17,26 @@ embeddings, one d-dimensional vector per area, as its one-upload features are av
                     checkpoint): SPOT, S2, SPOT+S2; best single party chosen per fold on validation loss; logit heads
                     (pe_common PartyLogits, one MLP per party, summed logits); CLIP-L PCA-k x bits grid per party with a
                     nested choice per byte budget on validation accuracy.
-  split --recipe R --folds ...   split learning, logged (test metrics, messages, bytes after 5/10/25 steps and every epoch):
+  split --recipe R --folds ...   split learning, logged (test metrics, messages, bytes after 5/10/25 steps and every epoch).
+          Every recipe draws 4 of the 16 revisits at random per area and training step (party B averages their
+          embeddings) and uses all 16 at evaluation, so the recipes differ only in bottoms and optimisation (and the
+          bottoms fit a T4).  Bytes: rows actually sent, fp16, training (up + down), validation and test (up) apart.
           vb       VertiBench SplitResNet recipe (stages 8/26): ResNet-18 bottoms with a 9x9 stride-2 stem, x/255, Adam 1e-5
                    wd 1e-5, StepLR(10, 0.5), batch 32, 50 epochs, no augmentation, no validation (training = 4 folds),
-                   last epoch.  SPOT at 224 px; S2 13 bands, 16 revisits per step.
+                   last epoch.  SPOT at 224 px; S2 13 bands.
           r18      stage 11 recipe, ResNet-18 from scratch: standardised inputs, AdamW wd 1e-4, one-cycle (peak 2e-3),
                    batch 64, flip + random-resized-crop, class weights, 30 epochs, validation-loss checkpoint; S2 13 bands.
           r18in    the same from ImageNet weights (peak 3e-4, 20 epochs); S2 RGB bands (3-channel stem).
           clipb_lora  CLIP-B/16 bottoms with LoRA r=16 on q/v (stages 11/27 recipe: 5e-4 LoRA, 1e-3 top, 10 epochs); S2
-                   RGB upsampled to 224 px; 4 revisits drawn at random per area and step, all 16 at evaluation.
+                   RGB upsampled to 224 px; gradient checkpointing.
   fedonce --method nat|simclr     FedOnce (stage 3 objectives, Adam 1e-3, cosine, batch 256, 100 epochs): each party
                    trains a ResNet-18 on its own images WITHOUT labels, on all areas (transductive, which favours
                    FedOnce; one random revisit per area and epoch for S2), uploads its features once (S2: mean over the 16
                    revisits); stage 15 head per fold.
   analysis          paired comparisons on the out-of-fold predictions against SplitNN (vb): differences and 95 % intervals
                    by a bootstrap over sites (10,000 draws, seed 0); non-inferiority margin 1.0 accuracy point (as stage 26).
+Preprocessing is label-free but transductive: the SPOT stretch and the per-band statistics are fitted once on 200 areas
+drawn from all folds (as stage 15).  A revisit the pack could not read is replaced by a readable one of the same area.
 Outputs ($PE_OUT): ws_par_onepass.json (+_probs.npz), ws_par_split_<recipe>_f<k>.json (+_probs.npz),
 ws_par_fedonce_<method>.json (+_probs.npz), ws_par_analysis.json.
 """
@@ -236,12 +241,28 @@ class Data:
         self.spot = np.load(f"{ROOT}/spot448.npy", mmap_mode="r")
         self.s2 = [np.load(f"{ROOT}/s2_{h}.npy", mmap_mode="r") for h in (0, 1)]
         self.N = len(self.spot)
+        # a revisit the pack could not read is never fed as a black image: it is replaced by a readable revisit of the
+        # same area (so the 16-revisit mean is a mean over readable revisits, with repeats); an area without SPOT or
+        # without any readable revisit stops the run
+        sp_seen = np.load(f"{ROOT}/spot_seen.npy")
+        seen = np.concatenate([np.load(f"{ROOT}/s2_{h}_seen.npy") for h in (0, 1)], 1)
+        assert sp_seen.all(), f"{int((~sp_seen).sum())} areas without SPOT"
+        assert seen.any(1).all(), f"{int((~seen.any(1)).sum())} areas without any readable revisit"
+        self.revmap = np.tile(np.arange(16), (self.N, 1))
+        for i in np.where(~seen.all(1))[0]:
+            ok = np.where(seen[i])[0]
+            for r in np.where(~seen[i])[0]:
+                self.revmap[i, r] = ok[r % len(ok)]
+        self.n_revisits = seen.sum(1)
+        print("Data:", self.N, "areas;", int((~seen.all(1)).sum()), "with missing revisits;", int((~seen).sum()), "revisits replaced", flush=True)
         st = f"{ROOT}/band_stats.npz"
         if not os.path.exists(st):  # label-free per-band statistics over 200 areas (as stage 15), in [0,1] units
-            idx = np.sort(np.random.default_rng(0).choice(self.N, 200, replace=False))
+            idx = np.sort(np.random.default_rng(0).choice(self.N, min(200, self.N), replace=False))
             acc = {"sp": [0.0, 0.0, 0.0], "s2": [0.0, 0.0, 0.0]}  # count, sum, sum of squares per band (float64)
             for i in idx:
-                for key, a, ax in (("sp", self.spot[i][None], (0, 2, 3)), ("s2", self.s2[0][i], (0, 2, 3)), ("s2", self.s2[1][i], (0, 2, 3))):
+                for key, a, ax in (("sp", self.spot[i][None], (0, 2, 3)), ("s2", self.s2[0][i][seen[i, :8]], (0, 2, 3)), ("s2", self.s2[1][i][seen[i, 8:]], (0, 2, 3))):
+                    if not len(a):
+                        continue
                     a = np.asarray(a, np.float64) / 255
                     acc[key][0] += a.size / a.shape[1]
                     acc[key][1] += a.sum(ax)
@@ -267,6 +288,7 @@ class Data:
         """idx [B], revs [B,R] revisit ids (0..15) -> float [B,R,len(bands),size,size] on DEV."""
         F = self.torch.nn.functional
         idx, revs = np.asarray(idx), np.asarray(revs)
+        revs = self.revmap[idx[:, None], revs]  # unreadable revisits -> readable ones of the same area
         B, R = revs.shape
         a = np.empty((B, R, 13, 158, 158), np.uint8)
         if R == 16:
@@ -314,8 +336,9 @@ def feats():
                 idx = np.arange(i, min(D.N, i + 8))
                 x = D.s2_b(idx, np.repeat(allrev, len(idx), 0), RGB, 224).flatten(0, 1)
                 B[idx] = m(pixel_values=x).pooler_output.float().cpu().numpy().reshape(len(idx), 16, d)
-        np.save(pa, A)
-        np.save(pb, B)
+        for path_, arr in ((pa, A), (pb, B)):  # atomic: a killed run never leaves a truncated array behind
+            np.save(path_ + ".tmp.npy", arr)
+            os.replace(path_ + ".tmp.npy", path_)
         json.dump({"spot_secs": ta, "s2_secs": time.time() - t0 - ta, "gpu": GPU()}, open(f"{ROOT}/f_{name}_secs.json", "w"))
         print(name, A.shape, B.shape, f"{time.time() - t0:.0f}s", flush=True)
         del m
@@ -370,6 +393,11 @@ def onepass():
     npz = path.replace(".json", "_probs.npz")
     res = json.load(open(path)) if os.path.exists(path) else {}
     probs = dict(np.load(npz)) if os.path.exists(npz) else {}
+    for key_, ref in (("y", y), ("fold", f)):  # saved alongside the probabilities; must match this run, then dropped
+        if key_ in probs:
+            assert np.array_equal(probs.pop(key_), ref), key_
+    if res.get("done") is False or (res and not probs):
+        res = {}
     res.update({"classes": classes, "folds": "stage 15 site-grouped folds; test k, validation k+1, training the rest"})
 
     def z(X, tr):
@@ -445,9 +473,9 @@ def onepass():
 
 # ------------------------------------------------------------------ split learning (logged)
 RECIPES = {
-    "vb": dict(bottom="r18vb", s2_bands=list(range(13)), z=False, spot=224, s2=158, R=16, epochs=50, bs=32, aug=False, val=False, cw=False),
-    "r18": dict(bottom="r18", s2_bands=list(range(13)), z=True, spot=224, s2=158, R=16, epochs=30, bs=64, aug=True, val=True, cw=True, lr=2e-3, top_lr=2e-3),
-    "r18in": dict(bottom="r18in", s2_bands=RGB, z=True, spot=224, s2=158, R=16, epochs=20, bs=64, aug=True, val=True, cw=True, lr=3e-4, top_lr=1e-3),
+    "vb": dict(bottom="r18vb", s2_bands=list(range(13)), z=False, spot=224, s2=158, R=4, epochs=50, bs=32, aug=False, val=False, cw=False),
+    "r18": dict(bottom="r18", s2_bands=list(range(13)), z=True, spot=224, s2=158, R=4, epochs=30, bs=64, aug=True, val=True, cw=True, lr=2e-3, top_lr=2e-3),
+    "r18in": dict(bottom="r18in", s2_bands=RGB, z=True, spot=224, s2=158, R=4, epochs=20, bs=64, aug=True, val=True, cw=True, lr=3e-4, top_lr=1e-3),
     "clipb_lora": dict(bottom="clip_b16_lora", s2_bands=RGB, z=True, spot=224, s2=224, R=4, epochs=10, bs=64, aug=True, val=True, cw=True, lr=5e-4, top_lr=1e-3),
 }
 
@@ -471,6 +499,7 @@ def make_bottom(kind, c_in):
     from transformers import CLIPVisionModel
 
     base = CLIPVisionModel.from_pretrained(ENC["clip_b16"])
+    base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})  # T4 memory
     dim = base.config.hidden_size
     m = get_peft_model(base, LoraConfig(r=16, lora_alpha=16, lora_dropout=0.0, target_modules=["q_proj", "v_proj"]))
 
@@ -535,6 +564,7 @@ def split(recipe, fold_ids):
 
     @torch.no_grad()
     def predict(model, idx, bs):
+        was = model.training
         model.eval()
         out = []
         for i in range(0, len(idx), bs):
@@ -542,6 +572,7 @@ def split(recipe, fold_ids):
             xa, xb = batch(b, np.tile(allrev, (len(b), 1)), False, None)
             with torch.autocast("cuda", dtype=torch.float16):
                 out.append(model(xa, xb).float())
+        model.train(was)  # an early record (step 5, 10, 25) happens mid-epoch
         return torch.cat(out)
 
     for k in fold_ids:
@@ -573,6 +604,7 @@ def split(recipe, fold_ids):
         d_up = model.a.dim + model.b.dim
         log, probs, t0 = [], {}, time.time()
         best, best_state, msgs, step = float("inf"), None, 0, 0
+        nbytes = {"train": 0, "val": 0, "test": 0}  # fp16 payloads: training up + down, validation and test up only
         trainable = {n for n, p in model.named_parameters() if p.requires_grad}
         ebs = 16 if recipe == "clipb_lora" else 32
 
@@ -583,19 +615,21 @@ def split(recipe, fold_ids):
                 lv = predict(model, va, ebs)
                 rec["val_loss"] = F.cross_entropy(lv, yt[va]).item()
                 msgs += 1  # validation pass: one upload of the validation embeddings
+                nbytes["val"] += 2 * d_up * len(va)
                 if rec["val_loss"] < best:
                     best = rec["val_loss"]
                     best_state = {n: v.detach().clone() for n, v in model.state_dict().items() if n in trainable or "running" in n or "num_batches" in n}
                     rec["best"] = True
             p = F.softmax(predict(model, te, ebs), 1).cpu().numpy()
             rec.update({f"test_{a}": v * 100 for a, v in metrics_from_proba(y[te], p).items()})
-            rec.update({"messages": msgs, "bytes_per_train_sample": 2 * 2 * d_up * step * cfg["bs"] / len(tr), "eligible": eligible})
+            rec.update({"messages": msgs, "bytes_per_train_sample": nbytes["train"] / len(tr), "bytes_val": nbytes["val"],
+                        "bytes_val_per_train_sample": nbytes["val"] / len(tr), "eligible": eligible})
             probs[f"{tag}"] = p.astype(np.float16)
             log.append(rec)
             print(f"{recipe} f{k} {tag} step {step} msgs {msgs} test acc {rec['test_acc']:.2f} f1 {rec['test_f1']:.2f}"
                   + (f" val {rec['val_loss']:.4f}" if "val_loss" in rec else "") + f" ({rec['secs']:.0f}s)", flush=True)
 
-        early = {5, 10, 25} if recipe == "clipb_lora" else set()
+        early = {5, 10, 25}
         for ep in range(cfg["epochs"]):
             model.train()
             perm = tr[torch.randperm(len(tr), generator=g).numpy()]
@@ -616,6 +650,7 @@ def split(recipe, fold_ids):
                     sched.step()
                 step += 1
                 msgs += 2  # one upload of the batch embeddings, one download of their gradients
+                nbytes["train"] += 2 * 2 * d_up * len(b)
                 tot, n = tot + loss.item() * len(b), n + len(b)
                 if step in early:
                     record(f"s{step}", ep, False)
@@ -636,7 +671,9 @@ def split(recipe, fold_ids):
         else:
             p, sel = F.softmax(predict(model, te, ebs), 1).cpu().numpy(), f"ep{cfg['epochs']}"  # last epoch
         probs["final"] = p.astype(np.float16)
+        nbytes["test"] = 2 * d_up * len(te)  # one inference pass on the test areas
         out.update({"final": {a: v * 100 for a, v in metrics_from_proba(y[te], p).items()}, "final_from": sel, "messages_total": msgs,
+                    "bytes": nbytes, "bytes_total_per_train_sample": sum(nbytes.values()) / len(tr),
                     "secs": time.time() - t0, "done": True})
         save_npz(pz, te=te, y=y[te], **probs)
         save_json(os.path.basename(path), out)

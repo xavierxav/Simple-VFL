@@ -21,6 +21,19 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from pe_common import DEV, metrics_from_proba, seed_all
+
+# mixed precision: bf16 where the GPU has it natively (A100, L4, ...), else fp16 with loss scaling (T4); identical to the
+# earlier bf16-only code on the GPUs used so far
+AMP_DTYPE = torch.bfloat16 if DEV.type == "cuda" and torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+SCALE = DEV.type == "cuda" and AMP_DTYPE == torch.float16
+
+
+def amp():
+    return torch.autocast("cuda", dtype=AMP_DTYPE, enabled=DEV.type == "cuda")
+
+
+def scaler():
+    return torch.amp.GradScaler("cuda", enabled=SCALE)
 from pe_encoders import CLIPN, HF, IMAGENET
 
 _norm_cache = {}
@@ -116,7 +129,7 @@ def _predict(model, parties, idx, size, bs):
     model.eval()
     out = []
     for i in range(0, len(idx), bs):
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=DEV.type == "cuda"):
+        with amp():
             out.append(model(_batch(parties, idx[i : i + bs], size)).float())
     return torch.cat(out)
 
@@ -144,6 +157,7 @@ def train_split(parties, y, tr, va, te, kinds, n_cls, epochs=20, bs=64, size=Non
     g = torch.Generator().manual_seed(seed)
     best, best_state, t0 = float("inf"), None, time.time()
     trainable = {n for n, p in model.named_parameters() if p.requires_grad}
+    sc = scaler()
     for ep in range(epochs):
         model.train()
         perm = tr[torch.randperm(len(tr), generator=g).numpy()]
@@ -152,11 +166,12 @@ def train_split(parties, y, tr, va, te, kinds, n_cls, epochs=20, bs=64, size=Non
             if len(idx) < 2:
                 continue
             xs = [_augment(x, g) for x in _batch(parties, idx, size)]
-            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=DEV.type == "cuda"):
+            with amp():
                 loss = F.cross_entropy(model(xs).float(), yt[idx], weight=w)
             opt.zero_grad(set_to_none=True)
-            loss.backward()
-            opt.step()
+            sc.scale(loss).backward()
+            sc.step(opt)
+            sc.update()
             sched.step()
         lv = _predict(model, parties, va, size, 256)
         vl = F.cross_entropy(lv, yt[va]).item()

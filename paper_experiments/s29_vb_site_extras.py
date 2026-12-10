@@ -38,7 +38,8 @@ def store(name, P, info):
     fold, _ = load_folds()
     path = os.path.join(OUTD, f"vb_site_x_{name}.json")
     save_npz(path.replace(".json", "_probs.npz"), y=all_labels(), fold=fold, P=P.astype(np.float32))
-    json.dump(info, open(path + ".tmp", "w"), indent=1, default=float)
+    with open(path + ".tmp", "w") as fh:
+        json.dump(info, fh, indent=1, default=float)
     os.replace(path + ".tmp", path)
 
 
@@ -51,7 +52,7 @@ def heads_on(X, arch, tag):
     fold, group = load_folds()
     y = all_labels()
     yt = torch.as_tensor(y, device=DEV)
-    P, per_fold, epochs_run = np.zeros((5, len(y), 4), np.float32), [], []
+    P, per_fold, epochs_run, rows = np.zeros((5, len(y), 4), np.float32), [], [], []
     for f in range(K):
         tr_all, te = np.where(fold != f)[0], np.where(fold == f)[0]
         runs = []
@@ -61,9 +62,10 @@ def heads_on(X, arch, tag):
             P[s, te] = predict_proba(m, X[te]).cpu().numpy()
             runs.append(metrics_from_proba(y[te], P[s, te]))
             epochs_run.append(int(getattr(m, "epochs_run", 0)))
+            rows.append([int(len(tr)), int(len(va))])
         per_fold.append(summarize(runs))
         print(tag, "fold", f, json.dumps(per_fold[-1])[:160], flush=True)
-    return P, {"folds": per_fold, "epochs_run": epochs_run, "oof_per_seed": summarize([metrics_from_proba(y, P[s]) for s in range(5)])}
+    return P, {"folds": per_fold, "epochs_run": epochs_run, "rows_train_val": rows, "oof_per_seed": summarize([metrics_from_proba(y, P[s]) for s in range(5)])}
 
 
 def logits():
@@ -75,17 +77,22 @@ def logits():
     from s12_vb224 import extract
 
     print(json.dumps(extract(sorted(ENCS.values()))), flush=True)
-    n_tr = int(np.ceil(len(all_labels()) * 0.8 * 6 / 7))  # about the training rows of one fold
     for name, enc in ENCS.items():
         X = torch.from_numpy(np.concatenate([np.load(f"{CACHE}/f7_{enc}_{s}.npy") for s in ("train", "test")])).to(DEV).float()
         P, info = heads_on(X, "logits16", f"logits {name}")
-        steps = np.array(info["epochs_run"]) * int(np.ceil(n_tr / 512))
-        info.update({"encoder": enc, "messages_mean": float(np.mean(2 * steps + np.array(info["epochs_run"]))),
-                     "bytes_per_train_sample_mean": float(np.mean(np.array(info["epochs_run"]) * 16 * 4 * 2 * 2))})
+        # per run (fold x seed), from the rows actually used: every epoch, 2 messages per training batch of 512 and one
+        # validation pass; fp16 logits, 16 parties x 4 classes, up and down in training, up only in validation
+        ep = np.array(info["epochs_run"])
+        ntr, nva = np.array(info["rows_train_val"]).T
+        steps = ep * np.ceil(ntr / 512)
+        info.update({"encoder": enc, "messages_mean": float(np.mean(2 * steps + ep)),
+                     "bytes_train_per_train_sample_mean": float(np.mean(ep * 16 * 4 * 2 * 2)),
+                     "bytes_val_per_train_sample_mean": float(np.mean(ep * nva * 16 * 4 * 2 / ntr))})
         store(f"logits_{name}", P, info)
 
 
 def lora(fold_ids, kind="clip_b16_lora", epochs=10, bs=32):
+    os.environ.setdefault("PE_GC", "1")  # 16 CLIP-B bottoms x 32 images keep ~46 GB of activations without checkpointing
     from pe_split import train_split
     from s7_vb_encoders import MEAN, RGB, STD
 
@@ -96,18 +103,24 @@ def lora(fold_ids, kind="clip_b16_lora", epochs=10, bs=32):
     stats = ((MEAN[RGB] / 255).tolist(), (STD[RGB] / 255).tolist())
     for f in fold_ids:
         path = os.path.join(OUTD, f"vb_site_lora_f{f}.json")
-        if os.path.exists(path) and json.load(open(path)).get("done"):
-            continue
+        pz = path.replace(".json", "_probs.npz")
+        try:
+            if json.load(open(path)).get("done") and os.path.exists(pz):
+                continue
+        except (OSError, ValueError):  # absent, or cut off by a kill
+            pass
         tr_all, te = np.where(fold != f)[0], np.where(fold == f)[0]
         tr, va = group_val(tr_all, y, group, f)
         m, info = train_split(parties, y, tr, va, te, [kind] * 16, 4, epochs=epochs, bs=bs, size=(224, 224), seed=f,
                               log=lambda x: print(kind, f, x, flush=True), stats=stats)
         p = info.pop("test_proba")
-        save_npz(path.replace(".json", "_probs.npz"), te=te, y=y[te], p=p.astype(np.float32))
+        save_npz(pz, te=te, y=y[te], p=p.astype(np.float32))
         steps = epochs * int(np.ceil(len(tr) / bs))
         info.update({"metrics": {k: float(v) * 100 for k, v in m.items()}, "fold": f, "seed": f, "kind": kind, "batch_size": bs,
                      "messages_train": 2 * steps + epochs, "done": True})
-        json.dump(info, open(path, "w"), indent=1, default=float)
+        with open(path + ".tmp", "w") as fh:  # atomic
+            json.dump(info, fh, indent=1, default=float)
+        os.replace(path + ".tmp", path)
         print(kind, "fold", f, info["metrics"], f"{info['secs']:.0f}s", flush=True)
 
 
@@ -226,6 +239,17 @@ def analysis(rdir):
                      "delta_f1": f1_one - f1(sn.argmax(1), np.arange(len(y))), "delta_f1_ci95": np.percentile(bf, [2.5, 97.5]).tolist(),
                      "non_inferior": bool(lo > -MARGIN), "superior": bool(lo > 0)}
         print(name, json.dumps(out[name], default=float), flush=True)
+    for jp in sorted(glob.glob(os.path.join(rdir, "vb_site_x_logits_*.json"))):  # logit heads: messages and bytes per run
+        info = json.load(open(jp))
+        rows = info.get("rows_train_val")
+        if rows is None:  # a run written before the rows were recorded: rebuilt (group_val is deterministic)
+            rows = [[len(a), len(b)] for f in range(K) for s in range(5) for a, b in [group_val(np.where(fold != f)[0], y, group, s)]]
+        ep = np.array(info["epochs_run"])
+        ntr, nva = np.array(rows).T
+        steps = ep * np.ceil(ntr / 512)
+        out.setdefault("costs", {})[os.path.basename(jp)[len("vb_site_x_"):-len(".json")]] = {
+            "messages_mean": float(np.mean(2 * steps + ep)), "bytes_train_per_train_sample_mean": float(np.mean(ep * 16 * 4 * 2 * 2)),
+            "bytes_val_per_train_sample_mean": float(np.mean(ep * nva * 16 * 4 * 2 / ntr)), "epochs_run_mean": float(ep.mean())}
     json.dump(out, open(os.path.join(rdir, "vb_site_extras_analysis.json"), "w"), indent=1, default=float)
 
 

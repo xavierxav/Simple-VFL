@@ -46,7 +46,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pe_common import DEV, OUT, metrics_from_proba, predict_proba, save_json, seed_all, train_head  # noqa: E402
-from pe_split import SplitModel, _augment, _batch, _predict  # noqa: E402
+from pe_split import SplitModel, _augment, _batch, _predict, amp, scaler  # noqa: E402
 from s11_milk10k import ROOT, SUF, class_weights, folds, lesions, zscore  # noqa: E402
 
 KIND = "dinov2_b_lora"
@@ -56,7 +56,7 @@ EMB_BYTES = 2  # fp16 activations / gradients on the wire
 
 
 def predict(model, parties, idx):
-    """Logits of the joint model (eval mode, bf16 autocast, batches of 256), as pe_split.train_split."""
+    """Logits of the joint model (eval mode, mixed precision, batches of 256), as pe_split.train_split."""
     return _predict(model, parties, idx, None, 256)
 
 
@@ -66,11 +66,11 @@ def n_steps(n, bs=BS):
 
 @torch.no_grad()
 def embed(bottom, P, idx, bs=256):
-    """One party's embeddings (eval mode, no augmentation, bf16 autocast) of the lesions idx -> fp16-rounded fp32."""
+    """One party's embeddings (eval mode, no augmentation, mixed precision) of the lesions idx -> fp16-rounded fp32."""
     bottom.eval()
     out = []
     for i in range(0, len(idx), bs):
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=DEV.type == "cuda"):
+        with amp():
             out.append(bottom(_batch([P], idx[i : i + bs], None)[0]).float())
     return torch.cat(out).half().float()
 
@@ -132,6 +132,7 @@ def run_split(fold_ids):
         trainable = {n for n, p in model.named_parameters() if p.requires_grad}
         log, best, best_state, step, msgs, nbytes, t0 = [], float("inf"), None, 0, 0, 0, time.time()
         run_loss, run_n = 0.0, 0
+        sc = scaler()  # loss scaling only with fp16 (T4); a no-op with bf16
 
         def evaluate(ep, eligible=True):
             """eligible: an end of epoch, the only checkpoints stage 11 (pe_split.train_split) can select."""
@@ -165,11 +166,12 @@ def run_split(fold_ids):
                 if len(idx) < 2:
                     continue
                 xs = [_augment(x, g) for x in _batch(parties, idx, None)]
-                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=DEV.type == "cuda"):
+                with amp():
                     loss = F.cross_entropy(model(xs).float(), yt[idx], weight=w)
                 opt.zero_grad(set_to_none=True)
-                loss.backward()
-                opt.step()
+                sc.scale(loss).backward()
+                sc.step(opt)
+                sc.update()
                 sched.step()
                 step += 1
                 msgs += 2  # activations up, gradients down
@@ -216,6 +218,7 @@ def run_rounds(fold_ids, R, E, local="target", shrink=0.5):
         opt_p = [torch.optim.AdamW([p for p in b.parameters() if p.requires_grad], lr=LR_LORA, weight_decay=WD) for b in bottoms]
         opt_t = torch.optim.AdamW(top.parameters(), lr=LR_TOP, weight_decay=WD)
         sch_p = [torch.optim.lr_scheduler.OneCycleLR(o, max_lr=LR_LORA, total_steps=R * E * spe, pct_start=0.15) for o in opt_p]
+        sc_p = [scaler() for _ in opt_p]
         sch_t = torch.optim.lr_scheduler.OneCycleLR(opt_t, max_lr=LR_TOP, total_steps=R * E * spe, pct_start=0.15)
         cw = class_weights(y[tr], NCLS)
         w = torch.tensor(cw, dtype=torch.float32, device=DEV)
@@ -312,12 +315,13 @@ def run_rounds(fold_ids, R, E, local="target", shrink=0.5):
                             continue
                         x = _augment(_batch([P], idx, None)[0], g)
                         gi = Gk[torch.as_tensor([pos[int(j)] for j in idx], device=DEV)]
-                        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=DEV.type == "cuda"):
+                        with amp():
                             z = b(x).float()
                         loss = F.mse_loss(z, gi) if local == "target" else (z * gi).sum(1).mean()
                         opt_p[k].zero_grad(set_to_none=True)
-                        loss.backward()
-                        opt_p[k].step()
+                        sc_p[k].scale(loss).backward()
+                        sc_p[k].step(opt_p[k])
+                        sc_p[k].update()
                         sch_p[k].step()
                         lsum += loss.item()
                 pl.append(lsum)
