@@ -78,9 +78,18 @@ macro("rdLastRounds", st[-1]["rounds"] if st else None, "{:d}")
 
 # ---------------------------------------------------------------- MILK10k, demographic-grouped folds (stages 11/27, PE_MILK_GROUPS=demo)
 md = load("milk_rounds_analysis_demo.json")
-macro("mdSplitFOne", get(md, "split", "final_f1"))
+macro("mdSplitFOne", get(md, "split", "final_f1"))  # DINOv2-B LoRA split learning
 st = get(md, "target_R4E3", "stop_after_r") or []
 macro("mdZeroFOne", st[0]["test_f1"] if st else None)
+# Same one-upload head and same ResNet split on lesion folds (milk_heads/milk_split) and demographic folds (*_demo)
+HEAD = ("dinov2_g", "clin+derm+meta|mlp2|bal")
+for suf, tag in (("", "Les"), ("_demo", "")):
+    macro(f"mdHeadG{tag}FOne", get(load(f"milk_heads{suf}.json"), *HEAD, "f1"))
+    sp = load(f"milk_split{suf}.json")
+    macro(f"mdSplitRin{tag}FOne", get(sp, "resnet18_in", "f1"))
+    macro(f"mdSplitR{tag}FOne", get(sp, "resnet18", "f1"))
+mdl, mdd = load("milk_rounds_analysis.json"), md
+macro("mdSplitLesFOne", get(mdl, "split", "final_f1"))
 
 # ---------------------------------------------------------------- WorldStrat parity (stage 28)
 wp = load("ws_par_analysis.json")
