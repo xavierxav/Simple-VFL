@@ -72,6 +72,11 @@ for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("Lg
 for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("LgB", "logits_clip_b16")):
     macro(f"sx{tag}Msgs", get(sx, "costs", key, "messages_mean"), "{:.0f}")
 
+for tag, rec in (("Rin", "r18in"), ("Lora", "lora")):  # split learning on the site folds: sequential training messages, mean over folds
+    js = [load(f"vb_site_{rec}_f{k}.json") for k in range(5)]
+    js = [j for j in js if j and j.get("done")]
+    macro(f"sx{tag}Msgs", sum(j["messages_train"] for j in js) / 5 if len(js) == 5 else None, "{:,.0f}")
+
 # ---------------------------------------------------------------- MILK10k rounds (stage 27)
 rd = load("milk_rounds_analysis.json")
 macro("rdSplitFOne", get(rd, "split", "final_f1"))
@@ -152,7 +157,7 @@ ROWS = [  # (group, method, encoder, sequential messages (range over the benchma
     ("Without a foundation encoder", None),
     ("SplitNN, VertiBench recipe", "ResNet-18, scratch", "$\\sim$10{,}000", "sfSnAcc", "wpSplitVbFOne", None),
     ("Split learning", "ResNet-18, scratch", "2{,}300--3{,}000", None, "wpSplitRFOne", "mkSplitRFOne"),
-    ("Split learning", "ResNet-18, ImageNet", "1{,}500--2{,}000", "sxRinAcc", "wpSplitRinFOne", "frMilkBestNonFound"),
+    ("Split learning", "ResNet-18, ImageNet", "1{,}500--6{,}800", "sxRinAcc", "wpSplitRinFOne", "frMilkBestNonFound"),
     ("FedOnce, Noise As Targets", "ResNet-18, own data", "1", "sxNatAcc", "wpNatFOne", "mkNatFOne"),
     ("FedOnce, SimCLR", "ResNet-18, own data", "1", "sxSimclrAcc", "wpSimclrFOne", "mkSimclrFOne"),
     ("FedOnce-FM: one upload of frozen features", None),
