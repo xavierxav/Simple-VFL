@@ -2,12 +2,18 @@
  "margin_acc_points": 1.0,
  "lora_folds_done": [
   0,
-  1
+  1,
+  2,
+  3,
+  4
  ],
  "split_folds_done": {
   "lora": [
    0,
-   1
+   1,
+   2,
+   3,
+   4
   ],
   "r18in": []
  },
@@ -75,6 +81,29 @@
   ],
   "non_inferior": true,
   "superior": true
+ },
+ "lora_clip_b16": {
+  "oof_acc": 78.58416093710211,
+  "oof_f1": 61.265498866929526,
+  "delta_acc": 0.5602240896358543,
+  "delta_acc_ci95": [
+   -0.9073108414946652,
+   2.0770123817891113
+  ],
+  "delta_f1": 0.21794401470801006,
+  "delta_f1_ci95": [
+   -1.989185505414496,
+   2.368658669120786
+  ],
+  "non_inferior": true,
+  "superior": false,
+  "vs_clip_l14_upload": {
+   "delta_acc": -3.697478991596639,
+   "delta_acc_ci95": [
+    -4.864042478897189,
+    -2.562296502540692
+   ]
+  }
  },
  "costs": {
   "logits_clip_b16": {

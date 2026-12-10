@@ -65,6 +65,7 @@ for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("Lg
     vu = get(r, "vs_clip_l14_upload")  # split learning against one upload of CLIP-L features, same folds
     if tag in ("Lora", "Rin"):
         macro(f"sx{tag}VsUp", get(vu, "delta_acc"))
+        macro(f"sx{tag}VsUpAbs", abs(get(vu, "delta_acc")) if get(vu, "delta_acc") is not None else None)
         macro(f"sx{tag}VsUpLo", (get(vu, "delta_acc_ci95") or [None, None])[0])
         macro(f"sx{tag}VsUpHi", (get(vu, "delta_acc_ci95") or [None, None])[1])
 
