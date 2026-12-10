@@ -5,7 +5,8 @@ features (stage 12 cache, inputs standardised per band) and paired analysis agai
   logits   logit heads (pe_common PartyLogits: one MLP per party to the 4 class logits, summed by the label owner),
            CLIP-L, DINOv2-g and CLIP-B uploads, 5 seeds per fold; sequential messages = 2 per training step + 1 per epoch.
   lora     split learning with CLIP-B/16 bottoms adapted by LoRA (stage 22 recipe: pe_split, 10 epochs, batch 32, 224 px
-           RGB composites with the parties' standardisation), one run per fold (seed = fold).
+           RGB composites with the parties' standardisation), one run per fold (seed = fold); --kind resnet18_in: the same
+           with ImageNet ResNet-18 bottoms (20 epochs, batch 64, as on MILK10k) -> vb_site_r18in_f{k}.json.
   fedonce --method nat|simclr   FedOnce (stage 3 objectives and schedule, 100 epochs, batch 256): each of the 16 parties
            trains a ResNet-18 on its own 13-band images without labels, on all areas (transductive, which favours FedOnce),
            and uploads its features once; MLP head per fold, 5 seeds.
@@ -91,8 +92,13 @@ def logits():
         store(f"logits_{name}", P, info)
 
 
-def lora(fold_ids, kind="clip_b16_lora", epochs=10, bs=32):
-    os.environ.setdefault("PE_GC", "1")  # 16 CLIP-B bottoms x 32 images keep ~46 GB of activations without checkpointing
+SPLIT = {"clip_b16_lora": ("lora", 10, 32), "resnet18_in": ("r18in", 20, 64)}  # kind -> (file tag, epochs, batch), as on MILK10k
+
+
+def lora(fold_ids, kind="clip_b16_lora"):
+    tag, epochs, bs = SPLIT[kind]
+    if kind.endswith("_lora"):
+        os.environ.setdefault("PE_GC", "1")  # 16 CLIP-B bottoms x 32 images keep ~46 GB of activations without checkpointing
     from pe_split import train_split
     from s7_vb_encoders import MEAN, RGB, STD
 
@@ -102,7 +108,7 @@ def lora(fold_ids, kind="clip_b16_lora", epochs=10, bs=32):
     parties = [np.ascontiguousarray(np.concatenate([A[0][:, p][:, RGB], A[1][:, p][:, RGB]])) for p in range(16)]
     stats = ((MEAN[RGB] / 255).tolist(), (STD[RGB] / 255).tolist())
     for f in fold_ids:
-        path = os.path.join(OUTD, f"vb_site_lora_f{f}.json")
+        path = os.path.join(OUTD, f"vb_site_{tag}_f{f}.json")
         pz = path.replace(".json", "_probs.npz")
         try:
             if json.load(open(path)).get("done") and os.path.exists(pz):
@@ -202,22 +208,32 @@ def analysis(rdir):
         assert (z["fold"] == fold).all()
         y = z["y"]
         P_all[os.path.basename(pz)[len("vb_site_x_"):-len("_probs.npz")]] = z["P"]
-    lp = np.full((len(y), 4), np.nan, np.float32)
-    done = []
-    for f in range(K):
-        p = os.path.join(rdir, f"vb_site_lora_f{f}.json")
-        if os.path.exists(p) and json.load(open(p)).get("done"):
-            q = np.load(p.replace(".json", "_probs.npz"))
-            lp[q["te"]] = q["p"]
-            done.append(f)
-    if len(done) == K:
-        P_all["lora_clip_b16"] = lp[None]
+    split_done = {}
+    for kind, (tag, _, _) in SPLIT.items():  # split learning, one run per fold
+        lp = np.full((len(y), 4), np.nan, np.float32)
+        done = []
+        for f in range(K):
+            p = os.path.join(rdir, f"vb_site_{tag}_f{f}.json")
+            if os.path.exists(p) and json.load(open(p)).get("done"):
+                q = np.load(p.replace(".json", "_probs.npz"))
+                lp[q["te"]] = q["p"]
+                done.append(f)
+        split_done[tag] = done
+        if len(done) == K:
+            P_all["lora_clip_b16" if tag == "lora" else f"split_{tag}"] = lp[None]
+    done = split_done["lora"]
     sn = np.full((len(y), 4), np.nan, np.float32)
     for f in range(K):
         q = np.load(os.path.join(rdir, f"vb_site_splitnn_f{f}_probs.npz"))
         sn[q["te"]] = q["ep50"]
     assert np.isfinite(sn).all()
     c_sn = (sn.argmax(1) == y).astype(float)
+    fz = os.path.join(rdir, "vb_site_frozen_probs.npz")  # stage 26: one upload, 5 seeds
+    c_up = None
+    if os.path.exists(fz):
+        z = np.load(fz)
+        assert (z["y"] == y).all()
+        c_up = (z["clip_l14_full"].argmax(2) == y).mean(0)
     rng = np.random.default_rng(0)
     G = group.max() + 1
     members = [np.where(group == g)[0] for g in range(G)]
@@ -226,7 +242,7 @@ def analysis(rdir):
     def f1(pred, idx):
         return f1_score(y[idx], pred[idx], average="macro", labels=np.arange(4), zero_division=0) * 100
 
-    out = {"margin_acc_points": MARGIN, "lora_folds_done": done, "bootstrap": "as stage 26 (sites, 10,000 draws; F1: 2,000)"}
+    out = {"margin_acc_points": MARGIN, "lora_folds_done": done, "split_folds_done": split_done, "bootstrap": "as stage 26 (sites, 10,000 draws; F1: 2,000)"}
     for name, P in P_all.items():
         c = (P.argmax(2) == y).mean(0)
         d = c - c_sn
@@ -238,6 +254,10 @@ def analysis(rdir):
         out[name] = {"oof_acc": c.mean() * 100, "oof_f1": f1_one, "delta_acc": d.mean() * 100, "delta_acc_ci95": [lo, hi],
                      "delta_f1": f1_one - f1(sn.argmax(1), np.arange(len(y))), "delta_f1_ci95": np.percentile(bf, [2.5, 97.5]).tolist(),
                      "non_inferior": bool(lo > -MARGIN), "superior": bool(lo > 0)}
+        if name.startswith(("lora_", "split_")) and c_up is not None:  # interaction against one upload of CLIP-L features
+            d2 = c - c_up
+            b2 = np.array([d2[ix].mean() * 100 for ix in draws])
+            out[name]["vs_clip_l14_upload"] = {"delta_acc": d2.mean() * 100, "delta_acc_ci95": np.percentile(b2, [2.5, 97.5]).tolist()}
         print(name, json.dumps(out[name], default=float), flush=True)
     for jp in sorted(glob.glob(os.path.join(rdir, "vb_site_x_logits_*.json"))):  # logit heads: messages and bytes per run
         info = json.load(open(jp))
@@ -259,11 +279,12 @@ def main():
     ap.add_argument("rdir", nargs="?", default=RES)
     ap.add_argument("--folds", default="0,1,2,3,4")
     ap.add_argument("--method", default="nat", choices=["nat", "simclr"])
+    ap.add_argument("--kind", default="clip_b16_lora", choices=list(SPLIT), help="lora: the bottoms of split learning")
     a = ap.parse_args()
     if a.stage == "logits":
         logits()
     elif a.stage == "lora":
-        lora([int(x) for x in a.folds.split(",")])
+        lora([int(x) for x in a.folds.split(",") if x != ""], a.kind)
     elif a.stage == "fedonce":
         fedonce(a.method)
     else:
