@@ -284,13 +284,13 @@ def fedonce(method, epochs=100, bs=256, res=128):
             for i in range(0, N, 256):
                 e = enc(X[i : i + 256].float()).float()
                 h[i : i + 256] = (Fn.normalize(proj(e).float(), dim=1) if nat else e).cpu()
-        H[part] = h.numpy()
+        H[part] = h.numpy().astype(np.float16)  # what the party uploads (fp16, as counted in bytes_per_sample)
         del X
     secs = time.time() - t0
     yt = torch.as_tensor(y, device=DEV)
     runs, proba = [], np.zeros((N, 7), np.float32)
     for f, (tr, va, te) in enumerate(F):
-        X = torch.as_tensor(np.concatenate([zscore(H[p], tr) for p in ("clin", "derm")], 1), device=DEV)
+        X = torch.as_tensor(np.concatenate([zscore(H[p].astype(np.float32), tr) for p in ("clin", "derm")], 1), device=DEV)
         m = train_head(X[tr], yt[tr], X[va], yt[va], 7, arch="mlp2", seed=f, class_weight=class_weights(y[tr], 7))
         proba[te] = predict_proba(m, X[te]).cpu().numpy()
         runs.append(metrics_from_proba(y[te], proba[te]))
@@ -352,7 +352,9 @@ def main():
     if a.stage in ("heads", "all"):
         heads(enc)
     if a.stage == "fedonce":
-        for m in a.method.split(","):
+        methods = [m.strip() for m in a.method.split(",")]
+        assert methods and set(methods) <= {"nat", "simclr"}, f"unknown FedOnce method in {a.method!r}"
+        for m in methods:
             fedonce(m)
     if a.stage in ("split", "all"):
         split(a.kinds.split(","), lambda k: 30 if k == "resnet18" else 20 if k == "resnet18_in" else 10)

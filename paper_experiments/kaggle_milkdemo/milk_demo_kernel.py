@@ -59,13 +59,15 @@ A = [("features", S11, ["features", "--encoders", "dinov2_g,dinov2_b"]), ("heads
 B = [("lora_split", S27, ["split", "--folds", "0,1,2,3,4"])]
 if os.environ.get("MILK_DEMO_PART", "lora") == "lora":  # version 2: heads and ResNet splits came from version 1
     # FedOnce (ResNet-18 trained by each party; NAT then SimCLR) on the lesion folds (main), then on the demographic folds
-    fed = (f"env -u PE_MILK_GROUPS -u PE_MILK_SPLIT_OUT {sys.executable} -u {S11} fedonce --method nat,simclr > {LOGS}/fedonce_lesion.log 2>&1 ; "
-           f"{sys.executable} -u {S11} fedonce --method nat,simclr > {LOGS}/fedonce_demo.log 2>&1")
-    lora = f"{sys.executable} -u {S27} split --folds 0,1,2,3,4 > {LOGS}/lora_split.log 2>&1"
-    if n_gpu >= 2:
-        jobs = [(lora, 0), (fed, 1)]
-    else:
-        jobs = [(lora + " ; " + fed, 0)]
+    # every step is attempted; the chain fails if any step failed
+    fed = [f"env -u PE_MILK_GROUPS -u PE_MILK_SPLIT_OUT {sys.executable} -u {S11} fedonce --method nat,simclr > {LOGS}/fedonce_lesion.log 2>&1",
+           f"{sys.executable} -u {S11} fedonce --method nat,simclr > {LOGS}/fedonce_demo.log 2>&1"]
+    lora = [f"{sys.executable} -u {S27} split --folds 0,1,2,3,4 > {LOGS}/lora_split.log 2>&1"]
+
+    def steps(cmds):
+        return "e=0; " + " ".join(f"{c} || {{ e=1; echo FAILED: {c.split('>')[0]}; }};" for c in cmds) + " exit $e"
+
+    jobs = [(steps(lora), 0), (steps(fed), 1)] if n_gpu >= 2 else [(steps(lora + fed), 0)]
     procs = [subprocess.Popen(["bash", "-c", c], cwd=CWD, env=dict(ENV, CUDA_VISIBLE_DEVICES=str(g))) for c, g in jobs]
 else:
     procs = [chain("gpu0", A, 0), chain("gpu1", B, 1 if n_gpu >= 2 else 0)] if n_gpu >= 2 else [chain("gpu0", A + B, 0)]
@@ -79,6 +81,6 @@ print("exit codes", codes, flush=True)
 r = subprocess.run([sys.executable, "-u", S27, "analysis", OUT], cwd=CWD, env=ENV, capture_output=True, text=True)
 open(os.path.join(LOGS, "analysis.log"), "w").write(r.stdout + r.stderr)
 print(r.stdout[-3000:], r.stderr[-3000:], flush=True)
-ok = all(c == 0 for c in codes)
+ok = all(c == 0 for c in codes) and r.returncode == 0
 print(("ALL DONE" if ok else "FAILED") + f" in {time.time() - T0:.0f}s", flush=True)
 sys.exit(0 if ok else 1)
