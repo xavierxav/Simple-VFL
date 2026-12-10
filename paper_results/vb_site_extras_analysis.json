@@ -1,8 +1,16 @@
 {
  "margin_acc_points": 1.0,
  "lora_folds_done": [
-  0
+  0,
+  1
  ],
+ "split_folds_done": {
+  "lora": [
+   0,
+   1
+  ],
+  "r18in": []
+ },
  "bootstrap": "as stage 26 (sites, 10,000 draws; F1: 2,000)",
  "fedonce_nat": {
   "oof_acc": 75.26355996944233,

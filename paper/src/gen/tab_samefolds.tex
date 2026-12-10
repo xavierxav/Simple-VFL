@@ -1,12 +1,12 @@
 \multicolumn{6}{@{}l}{\emph{Without a foundation encoder}}\\
 SplitNN, VertiBench recipe & ResNet-18, scratch & $\sim$5{,}000 & \sfSnAcc & \wpSplitVbFOne & --\\
 Split learning & ResNet-18, scratch & $\sim$1{,}000 & -- & \wpSplitRFOne & \mkSplitRFOne\\
-Split learning & ResNet-18, ImageNet & $\sim$1{,}000 & -- & \wpSplitRinFOne & \frMilkBestNonFound\\
-FedOnce, Noise As Targets & ResNet-18, own data & 1 & \sxNatAcc & \wpNatFOne & --\\
-FedOnce, SimCLR & ResNet-18, own data & 1 & \sxSimclrAcc & \wpSimclrFOne & --\\
+Split learning & ResNet-18, ImageNet & $\sim$1{,}000 & \sxRinAcc & \wpSplitRinFOne & \frMilkBestNonFound\\
+FedOnce, Noise As Targets & ResNet-18, own data & 1 & \sxNatAcc & \wpNatFOne & \mkNatFOne\\
+FedOnce, SimCLR & ResNet-18, own data & 1 & \sxSimclrAcc & \wpSimclrFOne & \mkSimclrFOne\\
 \multicolumn{6}{@{}l}{\emph{FedOnce-FM: one upload of frozen features}}\\
 Best single party & CLIP-L / DINOv2-g & 1 & -- & \wpBestSingleFOne & \mfGDerm\\
-64 bytes per sample (PCA) & DINOv2-g / CLIP-L & 1 & \sfPrimAcc & \wpNestedFOne & --\\
+64 bytes per sample (PCA) & DINOv2-g$^a$ & 1 & \sfPrimAcc & \wpNestedFOne & \mkSixtyFourFOne\\
 Full features & CLIP-L / DINOv2-g & 1 & \sfClipAcc & \wpClipLFOne & \frMilkBestOneShot\\
 \multicolumn{6}{@{}l}{\emph{Interaction with a foundation encoder}}\\
 Logit heads & CLIP-L / DINOv2-g & $\sim$300 & \sxLgClipAcc & \wpLogitsFOne & \frMilkLogitBest\\

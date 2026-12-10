@@ -55,13 +55,18 @@ for tag, key in (("Prim", "dinov2_g_pca16_2bit"), ("Twok", "nested_2048"), ("Cli
 # ---------------------------------------------------------------- VertiBench site folds, extra methods (stage 29)
 sx = load("vb_site_extras_analysis.json")
 for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("LgB", "logits_clip_b16"), ("Nat", "fedonce_nat"),
-                 ("Simclr", "fedonce_simclr"), ("Lora", "lora_clip_b16")):
+                 ("Simclr", "fedonce_simclr"), ("Lora", "lora_clip_b16"), ("Rin", "split_r18in")):
     r = get(sx, key)
     macro(f"sx{tag}Acc", get(r, "oof_acc"))
     macro(f"sx{tag}Delta", get(r, "delta_acc"))
     ci = get(r, "delta_acc_ci95") or [None, None]
     macro(f"sx{tag}Lo", ci[0])
     macro(f"sx{tag}Hi", ci[1])
+    vu = get(r, "vs_clip_l14_upload")  # split learning against one upload of CLIP-L features, same folds
+    if tag in ("Lora", "Rin"):
+        macro(f"sx{tag}VsUp", get(vu, "delta_acc"))
+        macro(f"sx{tag}VsUpLo", (get(vu, "delta_acc_ci95") or [None, None])[0])
+        macro(f"sx{tag}VsUpHi", (get(vu, "delta_acc_ci95") or [None, None])[1])
 
 for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("LgB", "logits_clip_b16")):
     macro(f"sx{tag}Msgs", get(sx, "costs", key, "messages_mean"), "{:.0f}")
@@ -125,12 +130,12 @@ ROWS = [  # (group, method, encoder, sequential messages, VertiBench site folds 
     ("Without a foundation encoder", None),
     ("SplitNN, VertiBench recipe", "ResNet-18, scratch", "$\\sim$5{,}000", "sfSnAcc", "wpSplitVbFOne", None),
     ("Split learning", "ResNet-18, scratch", "$\\sim$1{,}000", None, "wpSplitRFOne", "mkSplitRFOne"),
-    ("Split learning", "ResNet-18, ImageNet", "$\\sim$1{,}000", None, "wpSplitRinFOne", "frMilkBestNonFound"),
-    ("FedOnce, Noise As Targets", "ResNet-18, own data", "1", "sxNatAcc", "wpNatFOne", None),
-    ("FedOnce, SimCLR", "ResNet-18, own data", "1", "sxSimclrAcc", "wpSimclrFOne", None),
+    ("Split learning", "ResNet-18, ImageNet", "$\\sim$1{,}000", "sxRinAcc", "wpSplitRinFOne", "frMilkBestNonFound"),
+    ("FedOnce, Noise As Targets", "ResNet-18, own data", "1", "sxNatAcc", "wpNatFOne", "mkNatFOne"),
+    ("FedOnce, SimCLR", "ResNet-18, own data", "1", "sxSimclrAcc", "wpSimclrFOne", "mkSimclrFOne"),
     ("FedOnce-FM: one upload of frozen features", None),
     ("Best single party", "CLIP-L / DINOv2-g", "1", None, "wpBestSingleFOne", "mfGDerm"),
-    ("64 bytes per sample (PCA)", "DINOv2-g / CLIP-L", "1", "sfPrimAcc", "wpNestedFOne", None),
+    ("64 bytes per sample (PCA)", "DINOv2-g$^a$", "1", "sfPrimAcc", "wpNestedFOne", "mkSixtyFourFOne"),
     ("Full features", "CLIP-L / DINOv2-g", "1", "sfClipAcc", "wpClipLFOne", "frMilkBestOneShot"),
     ("Interaction with a foundation encoder", None),
     ("Logit heads", "CLIP-L / DINOv2-g", "$\\sim$300", "sxLgClipAcc", "wpLogitsFOne", "frMilkLogitBest"),
@@ -146,6 +151,10 @@ with open(os.path.join(OUT, "tab_samefolds.tex"), "w") as f:
     f.write("\n".join(lines) + "\n")
 mk = json.load(open(os.path.join(RES, "milk_split.json"))) if os.path.exists(os.path.join(RES, "milk_split.json")) else {}
 macro("mkSplitRFOne", get(mk, "resnet18", "f1"))
+mfo = load("milk_fedonce.json")  # stage 11 fedonce, lesion folds
+macro("mkNatFOne", get(mfo, "nat", "f1"))
+macro("mkSimclrFOne", get(mfo, "simclr", "f1"))
+macro("mkSixtyFourFOne", get(load("milk_frontier.json"), "dinov2_g", "E7_selected", "budgets", "64", "f1"))  # nested PCA-k x bits
 
 os.makedirs(OUT, exist_ok=True)
 with open(os.path.join(OUT, "macros_v4.tex"), "w") as f:

@@ -5,7 +5,7 @@
 Table~\ref{tab:samefolds} compares the methods on the grouped folds of the satellite benchmarks and on the MILK10k folds, each method trained and tested on the same entities.
 
 \begin{table}[t]
-\caption{The methods on the same folds. VertiBench: accuracy (\%) of the out-of-fold predictions on the five folds grouped by site (one upload: mean over 5 seeds). WorldStrat: IPCC macro F1 (\%), five folds grouped by site. MILK10k: macro F1 (\%), mean over the five folds; one upload with late fusion, full features averaged over 8 rotations and flips. Messages: sequential messages until trained, order of magnitude. Encoders: satellite / MILK10k. FedOnce pre-trains each party's encoder without labels on all entities, test ones included. --: not run.}\label{tab:samefolds}
+\caption{The methods on the same folds. VertiBench: accuracy (\%) of the out-of-fold predictions on the five folds grouped by site (one upload: mean over 5 seeds). WorldStrat: IPCC macro F1 (\%), five folds grouped by site. MILK10k: macro F1 (\%), mean over the five folds; one upload with late fusion, full features averaged over 8 rotations and flips. Messages: sequential messages until trained, order of magnitude. Encoders: satellite / MILK10k. FedOnce pre-trains each party's encoder without labels on all entities, test ones included. On VertiBench, scratch ResNet-18 split learning is the VertiBench recipe (13 bands). $^a$CLIP-L on WorldStrat; on WorldStrat and MILK10k, the PCA size and bits are chosen on validation data. --: not run.}\label{tab:samefolds}
 \centering\scriptsize
 \setlength{\tabcolsep}{3pt}
 \begin{tabular}{@{}llrrrr@{}}
