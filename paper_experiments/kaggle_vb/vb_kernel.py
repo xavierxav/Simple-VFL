@@ -26,7 +26,8 @@ def run(cmd, **kw):
     return subprocess.run(cmd, **kw)
 
 
-run(["git", "clone", "-q", "--depth", "1", "--branch", BR, "https://github.com/xavierxav/Simple-VFL.git", REPO])
+if not os.path.isdir(os.path.join(REPO, ".git")):
+    run(["git", "clone", "-q", "--depth", "1", "--branch", BR, "https://github.com/xavierxav/Simple-VFL.git", REPO])
 print(run(["git", "-C", REPO, "log", "--oneline", "-1"], capture_output=True, text=True).stdout, flush=True)
 run([sys.executable, "-m", "pip", "install", "-q", "peft"])
 run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)  # peft refuses Kaggle's old torchao; not needed
@@ -35,14 +36,24 @@ run("nvidia-smi --query-gpu=name,memory.total --format=csv; free -g | head -2; d
 CWD = os.path.join(REPO, "paper_experiments")
 RAW = os.path.join(RAWW, "data", "Vertibench")
 ENV = dict(os.environ, PE_WORK=RAWW, PE_RAW=RAW, PE_CACHE=CACHE, PE_OUT=OUT, PYTHONUNBUFFERED="1")
-with open(os.path.join(LOGS, "data.log"), "w") as f:  # download + unpack (stage 1), then pack the 16 parties (stage 26)
-    for c in (["-c", "import s1_vertibench_features as s; print(s.ensure_data())"], ["s26_vb_sitefolds.py", "data"]):
-        assert subprocess.run([sys.executable, "-u"] + c, cwd=CWD, env=ENV, stdout=f, stderr=subprocess.STDOUT).returncode == 0, f"data failed: {c}"
-        run("df -h /tmp | tail -1; du -sh /tmp/vb_raw /tmp/cache 2>/dev/null", shell=True)
-shutil.rmtree(RAWW, ignore_errors=True)  # archive and raw files: the packed arrays are all the stages need
+packed = all(os.path.exists(f"{CACHE}/full13_{s}.npy.ok") and os.path.exists(f"{CACHE}/labels_{s}.npy") for s in ("train", "test"))
+with open(os.path.join(LOGS, "data.log"), "a") as f:  # download + unpack (stage 1), then pack the 16 parties (stage 26)
+    if not packed:
+        run([sys.executable, "-u", "-c", "import s1_vertibench_features as s; print(s.ensure_data())"], cwd=CWD, env=ENV, stdout=f, stderr=subprocess.STDOUT)
+        for a in glob.glob(os.path.join(RAWW, "*.7z")):  # the archive is no longer needed once unpacked and counted
+            os.remove(a)
+        run("df -h /tmp | tail -1; du -sh /tmp/vb_raw 2>/dev/null", shell=True)
+        run([sys.executable, "-u", "s26_vb_sitefolds.py", "data"], cwd=CWD, env=ENV, stdout=f, stderr=subprocess.STDOUT)
+        run("df -h /tmp | tail -1; du -sh /tmp/cache 2>/dev/null", shell=True)
+shutil.rmtree(RAWW, ignore_errors=True)  # raw files: the packed arrays are all the stages need
 print(f"[{time.time() - T0:.0f}s] data ready", flush=True)
 
-done = [f for f in range(5) if (lambda p: os.path.exists(p) and json.load(open(p)).get("done"))(os.path.join(REPO, "paper_results", f"vb_site_lora_f{f}.json"))]
+def fold_done(f):  # same criterion as stage 29: finished JSON and its probabilities
+    p = os.path.join(REPO, "paper_results", f"vb_site_lora_f{f}.json")
+    return os.path.exists(p) and json.load(open(p)).get("done") and os.path.exists(p.replace(".json", "_probs.npz"))
+
+
+done = [f for f in range(5) if fold_done(f)]
 missing = [f for f in range(5) if f not in done]
 print("CLIP-B LoRA folds in the repository:", done, "-> run here:", missing, flush=True)
 

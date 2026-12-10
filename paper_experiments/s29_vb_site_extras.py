@@ -6,7 +6,7 @@ features (stage 12 cache, inputs standardised per band) and paired analysis agai
            CLIP-L, DINOv2-g and CLIP-B uploads, 5 seeds per fold; sequential messages = 2 per training step + 1 per epoch.
   lora     split learning with CLIP-B/16 bottoms adapted by LoRA (stage 22 recipe: pe_split, 10 epochs, batch 32, 224 px
            RGB composites with the parties' standardisation), one run per fold (seed = fold); --kind resnet18_in: the same
-           with ImageNet ResNet-18 bottoms (20 epochs, batch 64, as on MILK10k) -> vb_site_r18in_f{k}.json.
+           with ImageNet ResNet-18 bottoms (20 epochs as on MILK10k, batch 16) -> vb_site_r18in_f{k}.json.
   fedonce --method nat|simclr   FedOnce (stage 3 objectives and schedule, 100 epochs, batch 256): each of the 16 parties
            trains a ResNet-18 on its own 13-band images without labels, on all areas (transductive, which favours FedOnce),
            and uploads its features once; MLP head per fold, 5 seeds.
@@ -92,7 +92,8 @@ def logits():
         store(f"logits_{name}", P, info)
 
 
-SPLIT = {"clip_b16_lora": ("lora", 10, 32), "resnet18_in": ("r18in", 20, 64)}  # kind -> (file tag, epochs, batch), as on MILK10k
+# kind -> (file tag, epochs, batch).  ResNet-18: the MILK10k epochs; batch 16 areas (256 images through 16 bottoms) fits a T4
+SPLIT = {"clip_b16_lora": ("lora", 10, 32), "resnet18_in": ("r18in", 20, 16)}
 
 
 def lora(fold_ids, kind="clip_b16_lora"):
@@ -139,6 +140,9 @@ def fedonce(method, epochs=100, bs=256):
     from pe_common import DEV, seed_all
     from s3_baselines import normalise, nt_xent, resnet18, simclr_view
 
+    if os.path.exists(os.path.join(OUTD, f"vb_site_x_fedonce_{method}.json")) and os.path.exists(os.path.join(OUTD, f"vb_site_x_fedonce_{method}_probs.npz")):
+        print(f"fedonce {method}: already done", flush=True)
+        return
     A = [np.load(f"{CACHE}/full13_{s}.npy", mmap_mode="r") for s in ("train", "test")]
     N = len(A[0]) + len(A[1])
     nat = method == "nat"
@@ -203,9 +207,15 @@ def analysis(rdir):
     import glob
 
     P_all, y = {}, all_labels() if os.path.exists(f"{CACHE}/labels_train.npy") else None
+    fz = os.path.join(rdir, "vb_site_frozen_probs.npz")  # stage 26: one upload, 5 seeds (labels and folds of reference)
+    if os.path.exists(fz):
+        zf = np.load(fz)
+        assert (zf["fold"] == fold).all(), "stage-26 one-upload run on other folds"
+        assert y is None or (zf["y"] == y).all()
+        y = zf["y"]
     for pz in sorted(glob.glob(os.path.join(rdir, "vb_site_x_*_probs.npz"))):
         z = np.load(pz)
-        assert (z["fold"] == fold).all()
+        assert (z["fold"] == fold).all() and (y is None or (z["y"] == y).all())
         y = z["y"]
         P_all[os.path.basename(pz)[len("vb_site_x_"):-len("_probs.npz")]] = z["P"]
     split_done = {}
@@ -216,6 +226,7 @@ def analysis(rdir):
             p = os.path.join(rdir, f"vb_site_{tag}_f{f}.json")
             if os.path.exists(p) and json.load(open(p)).get("done"):
                 q = np.load(p.replace(".json", "_probs.npz"))
+                assert (q["te"] == np.flatnonzero(fold == f)).all() and (q["y"] == y[q["te"]]).all(), f"{p}: other folds"
                 lp[q["te"]] = q["p"]
                 done.append(f)
         split_done[tag] = done
@@ -225,15 +236,11 @@ def analysis(rdir):
     sn = np.full((len(y), 4), np.nan, np.float32)
     for f in range(K):
         q = np.load(os.path.join(rdir, f"vb_site_splitnn_f{f}_probs.npz"))
+        assert (q["te"] == np.flatnonzero(fold == f)).all()
         sn[q["te"]] = q["ep50"]
     assert np.isfinite(sn).all()
     c_sn = (sn.argmax(1) == y).astype(float)
-    fz = os.path.join(rdir, "vb_site_frozen_probs.npz")  # stage 26: one upload, 5 seeds
-    c_up = None
-    if os.path.exists(fz):
-        z = np.load(fz)
-        assert (z["y"] == y).all()
-        c_up = (z["clip_l14_full"].argmax(2) == y).mean(0)
+    c_up = (zf["clip_l14_full"].argmax(2) == y).mean(0) if os.path.exists(fz) else None
     rng = np.random.default_rng(0)
     G = group.max() + 1
     members = [np.where(group == g)[0] for g in range(G)]
