@@ -3,6 +3,11 @@
 
 \section{Full VertiBench results and encoders}\label{app:vb}
 
+\begin{figure}[tbp]
+\centering\IfFileExists{gen/fig_frontier_axes_both.pdf}{\includegraphics[width=\linewidth]{gen/fig_frontier_axes_both.pdf}}{\fbox{\parbox{0.9\linewidth}{\centering fig\_frontier\_axes\_both pending}}}
+\caption{The other axes of the cost accounting (Sec.~\ref{sec:accounting}), for VertiBench Satellite (top) and MILK10k (bottom), with the markers of Fig.~\ref{fig:frontier}, which gives the bytes. (a,\,d)~Sequential messages until trained: every one-upload method is in the column at~1, logit heads need about 300, split learning thousands. (b,\,e)~Party GFLOPs per training image, forward and backward. (c,\,f)~Exposure, ranked from the most exposed (activations and gradients of split learning) through plain, PCA or quantised features, logits and DP noise ($\varepsilon=64,8,1$) to the encrypted ridge. Circled: points that no other point beats on both that axis and the score.}\label{fig:frontier-axes}
+\end{figure}
+
 This appendix supports both contributions: it details the VertiBench baselines and the comparison of frozen encoders behind the foundation-model points of the frontier (C1), and shows how accuracy depends on the number of parties of this benchmark (C2).
 
 \begin{table}[tbp]
