@@ -10,6 +10,7 @@ Metrics: macro F1 (primary, the classes are imbalanced: BCC is 48 %), balanced a
   python s11_milk10k.py prepare            download + decode (224 px, short side resize + centre crop)
   python s11_milk10k.py features           frozen features (encoders below), full images and left/right halves
   python s11_milk10k.py heads              one-shot heads on every party combination   -> milk_heads.json
+  python s11_milk10k.py fedonce --method nat,simclr   FedOnce, ResNet-18 trained by each party  -> milk_fedonce.json
   python s11_milk10k.py split              split learning: ResNet-18 scratch/ImageNet, ViT-B LoRA / fine-tuned
                                             (the price of freezing, same backbone)    -> milk_split.json
 """
@@ -210,6 +211,101 @@ def heads(encoders):
     save_json(hname, res)
 
 
+# ------------------------------------------------------------------ FedOnce without a foundation encoder
+def fedonce(method, epochs=100, bs=256, res=128):
+    """FedOnce (stage 3/29 objectives and schedule): each party trains a ResNet-18 from scratch on its own photographs,
+    without labels, on every lesion (transductive, which favours FedOnce), then uploads its features once; the label owner
+    trains the 'clin+derm|mlp2|bal' head of the one-upload comparison on them (same folds, same seeds).  Views and the
+    extracted features use 128 px (the 224 px photographs, resized), as the 13-band VertiBench version."""
+    import json
+
+    import torch.nn as nn
+    import torch.nn.functional as Fn
+    from scipy.optimize import linear_sum_assignment
+
+    from pe_common import seed_all
+    from s3_baselines import nt_xent, resnet18, simclr_view
+
+    les = lesions()
+    y = les["dx7"].to_numpy()
+    F = folds(y)
+    N = len(y)
+    nat = method == "nat"
+    dim = 64 if nat else 512
+    mean = torch.tensor([0.485, 0.456, 0.406], device=DEV)[None, :, None, None]
+    std = torch.tensor([0.229, 0.224, 0.225], device=DEV)[None, :, None, None]
+    H = {}
+    t0 = time.time()
+    for pi, part in enumerate(("clin", "derm")):
+        seed_all(100 + pi)
+        img = np.load(f"{ROOT}/img_{part}.npy", mmap_mode="r")
+        X = torch.empty(N, 3, res, res, dtype=torch.float16, device=DEV)  # this party's photographs only
+        for i in range(0, N, 512):
+            x = torch.from_numpy(np.ascontiguousarray(img[i : i + 512])).to(DEV).float() / 255
+            X[i : i + 512] = ((Fn.interpolate(x, size=(res, res), mode="bilinear", antialias=True, align_corners=False) - mean) / std).half()
+        enc = resnet18(3).to(DEV).to(memory_format=torch.channels_last)
+        proj = nn.Linear(512, dim).to(DEV) if nat else nn.Sequential(nn.Linear(512, 512), nn.ReLU(), nn.Linear(512, 128)).to(DEV)
+        if nat:
+            targets = Fn.normalize(torch.randn(N, dim, device=DEV), dim=1)
+            assign = torch.randperm(N, device=DEV)
+        opt = torch.optim.Adam(list(enc.parameters()) + list(proj.parameters()), lr=1e-3, weight_decay=1e-5)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs * (N // bs))
+        scaler = torch.amp.GradScaler()
+        for ep in range(epochs):
+            enc.train()
+            perm = torch.randperm(N, device=DEV)
+            tot = 0.0
+            for i in range(0, N - bs + 1, bs):  # every lesion, no labels
+                bi = perm[i : i + bs]
+                x = X[bi].float()
+                if nat:
+                    with torch.autocast("cuda", dtype=torch.float16):
+                        z = Fn.normalize(proj(enc(simclr_view(x, res))).float(), dim=1)
+                    if ep % 3 == 0:
+                        T = targets[assign[bi]]
+                        r, c = linear_sum_assignment(-(z.detach() @ T.T).cpu().numpy())
+                        assign[bi[torch.as_tensor(r, device=DEV)]] = assign[bi][torch.as_tensor(c, device=DEV)]
+                    loss = ((z - targets[assign[bi]]) ** 2).sum(1).mean()
+                else:
+                    with torch.autocast("cuda", dtype=torch.float16):
+                        z1, z2 = proj(enc(simclr_view(x, res))), proj(enc(simclr_view(x, res)))
+                    loss = nt_xent(z1.float(), z2.float())
+                opt.zero_grad(set_to_none=True)
+                scaler.scale(loss).backward()
+                scaler.step(opt)
+                scaler.update()
+                sched.step()
+                tot += loss.item()
+            if ep % 25 == 24 or ep == 0:
+                print(f"fedonce-{method} {part} ep {ep + 1} loss {tot / (N // bs):.3f} ({time.time() - t0:.0f}s)", flush=True)
+        enc.eval()
+        h = torch.zeros(N, dim)
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
+            for i in range(0, N, 256):
+                e = enc(X[i : i + 256].float()).float()
+                h[i : i + 256] = (Fn.normalize(proj(e).float(), dim=1) if nat else e).cpu()
+        H[part] = h.numpy()
+        del X
+    secs = time.time() - t0
+    yt = torch.as_tensor(y, device=DEV)
+    runs, proba = [], np.zeros((N, 7), np.float32)
+    for f, (tr, va, te) in enumerate(F):
+        X = torch.as_tensor(np.concatenate([zscore(H[p], tr) for p in ("clin", "derm")], 1), device=DEV)
+        m = train_head(X[tr], yt[tr], X[va], yt[va], 7, arch="mlp2", seed=f, class_weight=class_weights(y[tr], 7))
+        proba[te] = predict_proba(m, X[te]).cpu().numpy()
+        runs.append(metrics_from_proba(y[te], proba[te]))
+    name = f"milk_fedonce{SUF}.json"
+    path = os.path.join(os.environ.get("PE_OUT", "/content/results"), name)
+    res_ = json.load(open(path)) if os.path.exists(path) else {}
+    res_[method] = summarize(runs)
+    res_[method].update({"head": "clin+derm|mlp2|bal", "party_pretrain_secs_all_parties": secs, "epochs": epochs, "batch_size": bs,
+                         "feature_dim": dim, "resolution": res, "transductive": True, "messages": 1,
+                         "bytes_per_sample": 2 * dim * 2})  # two parties, fp16
+    print(f"fedonce-{method}", fmt(res_[method]), f"{secs:.0f}s", flush=True)
+    save_json(name, res_)
+    np.savez_compressed(os.path.join(os.environ.get("PE_OUT", "/content/results"), f"milk_fedonce_oof_{method}{SUF}.npz"), y=y, proba=proba)
+
+
 # ------------------------------------------------------------------ split learning (price of freezing)
 def split(kinds_list, epochs_of):
     from pe_split import train_split
@@ -242,7 +338,8 @@ def split(kinds_list, epochs_of):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("stage", choices=["prepare", "features", "heads", "split", "all"])
+    ap.add_argument("stage", choices=["prepare", "features", "heads", "split", "fedonce", "all"])
+    ap.add_argument("--method", default="nat,simclr", help="fedonce: nat, simclr or both")
     ap.add_argument("--encoders", default=",".join(ENCODERS))
     ap.add_argument("--kinds", default="resnet18,resnet18_in,dinov2_b_lora,clip_b16_lora,dinov2_b_ft")
     ap.add_argument("--full-only", action="store_true", help="features: whole clinical and dermoscopic views only (no halves)")
@@ -254,6 +351,9 @@ def main():
         features(enc, a.full_only)
     if a.stage in ("heads", "all"):
         heads(enc)
+    if a.stage == "fedonce":
+        for m in a.method.split(","):
+            fedonce(m)
     if a.stage in ("split", "all"):
         split(a.kinds.split(","), lambda k: 30 if k == "resnet18" else 20 if k == "resnet18_in" else 10)
 

@@ -3,7 +3,8 @@ for lesions of one patient (MILK10k publishes no patient identifier).
 
 prepare (s11) -> GPU 0: frozen features (DINOv2-g, DINOv2-B) -> one-upload heads -> split learning with ResNet-18
 (ImageNet, then scratch; s11 recipe);  GPU 1: logged DINOv2-B LoRA split learning (s27 split, all folds).
-Version 2 (MILK_DEMO_PART=lora, the default) runs only the LoRA split, whose version-1 run failed on torchao.
+Version 2 (MILK_DEMO_PART=lora, the default) runs the LoRA split (GPU 0; version 1 failed on torchao) and FedOnce NAT and
+SimCLR on the lesion folds, then on the demographic folds (GPU 1).
 Results: milk_heads_demo.json, milk_split_demo.json, milk_rounds_split_demo.json (+ probabilities) in /kaggle/working.
 """
 
@@ -57,7 +58,15 @@ A = [("features", S11, ["features", "--encoders", "dinov2_g,dinov2_b"]), ("heads
      ("split_resnet", S11, ["split", "--kinds", "resnet18_in,resnet18"])]
 B = [("lora_split", S27, ["split", "--folds", "0,1,2,3,4"])]
 if os.environ.get("MILK_DEMO_PART", "lora") == "lora":  # version 2: heads and ResNet splits came from version 1
-    procs = [chain("gpu0", B, 0)]
+    # FedOnce (ResNet-18 trained by each party; NAT then SimCLR) on the lesion folds (main), then on the demographic folds
+    fed = (f"env -u PE_MILK_GROUPS -u PE_MILK_SPLIT_OUT {sys.executable} -u {S11} fedonce --method nat,simclr > {LOGS}/fedonce_lesion.log 2>&1 ; "
+           f"{sys.executable} -u {S11} fedonce --method nat,simclr > {LOGS}/fedonce_demo.log 2>&1")
+    lora = f"{sys.executable} -u {S27} split --folds 0,1,2,3,4 > {LOGS}/lora_split.log 2>&1"
+    if n_gpu >= 2:
+        jobs = [(lora, 0), (fed, 1)]
+    else:
+        jobs = [(lora + " ; " + fed, 0)]
+    procs = [subprocess.Popen(["bash", "-c", c], cwd=CWD, env=dict(ENV, CUDA_VISIBLE_DEVICES=str(g))) for c, g in jobs]
 else:
     procs = [chain("gpu0", A, 0), chain("gpu1", B, 1 if n_gpu >= 2 else 0)] if n_gpu >= 2 else [chain("gpu0", A + B, 0)]
 while any(q.poll() is None for q in procs):
