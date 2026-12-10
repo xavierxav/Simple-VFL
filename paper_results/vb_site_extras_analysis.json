@@ -1,0 +1,91 @@
+{
+ "margin_acc_points": 1.0,
+ "lora_folds_done": [
+  0
+ ],
+ "bootstrap": "as stage 26 (sites, 10,000 draws; F1: 2,000)",
+ "fedonce_nat": {
+  "oof_acc": 75.26355996944233,
+  "oof_f1": 57.72849343828487,
+  "delta_acc": -2.7603768780239366,
+  "delta_acc_ci95": [
+   -3.8893121056917366,
+   -1.6515972257807814
+  ],
+  "delta_f1": -3.3190614139366446,
+  "delta_f1_ci95": [
+   -4.812052420191791,
+   -2.0325313196631227
+  ],
+  "non_inferior": false,
+  "superior": false
+ },
+ "logits_clip_b16": {
+  "oof_acc": 77.65215176979883,
+  "oof_f1": 61.69298902011494,
+  "delta_acc": -0.3717850776674303,
+  "delta_acc_ci95": [
+   -1.6819295052317624,
+   0.944450408352278
+  ],
+  "delta_f1": 0.645434167893427,
+  "delta_f1_ci95": [
+   -1.7903890411650751,
+   2.9669477278127
+  ],
+  "non_inferior": false,
+  "superior": false
+ },
+ "logits_clip_l14": {
+  "oof_acc": 81.01858925388338,
+  "oof_f1": 63.899855143646356,
+  "delta_acc": 2.9946524064171127,
+  "delta_acc_ci95": [
+   1.8338760451857024,
+   4.211064106436566
+  ],
+  "delta_f1": 2.8523002914248394,
+  "delta_f1_ci95": [
+   1.0388956023846139,
+   4.645006376110065
+  ],
+  "non_inferior": true,
+  "superior": true
+ },
+ "logits_dinov2_g": {
+  "oof_acc": 80.59587471352178,
+  "oof_f1": 62.975243251080734,
+  "delta_acc": 2.5719378660555132,
+  "delta_acc_ci95": [
+   1.4052833100550541,
+   3.7285761704968774
+  ],
+  "delta_f1": 1.9276883988592175,
+  "delta_f1_ci95": [
+   -0.1790895352805455,
+   4.109566905519794
+  ],
+  "non_inferior": true,
+  "superior": true
+ },
+ "costs": {
+  "logits_clip_b16": {
+   "messages_mean": 202.28,
+   "bytes_train_per_train_sample_mean": 3983.36,
+   "bytes_val_per_train_sample_mean": 333.9636853676579,
+   "epochs_run_mean": 15.56
+  },
+  "logits_clip_l14": {
+   "messages_mean": 226.2,
+   "bytes_train_per_train_sample_mean": 4454.4,
+   "bytes_val_per_train_sample_mean": 373.3020489301848,
+   "epochs_run_mean": 17.4
+  },
+  "logits_dinov2_g": {
+   "messages_mean": 255.32,
+   "bytes_train_per_train_sample_mean": 5027.84,
+   "bytes_val_per_train_sample_mean": 421.4986788150673,
+   "epochs_run_mean": 19.64
+  }
+ }
+}
