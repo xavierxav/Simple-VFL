@@ -34,7 +34,8 @@ embeddings, one d-dimensional vector per area, as its one-upload features are av
                    FedOnce; one random revisit per area and epoch for S2), uploads its features once (S2: mean over the 16
                    revisits); stage 15 head per fold.
   analysis          paired comparisons on the out-of-fold predictions against SplitNN (vb): differences and 95 % intervals
-                   by a bootstrap over sites (10,000 draws, seed 0); non-inferiority margin 1.0 accuracy point (as stage 26).
+                   by a bootstrap over sites (10,000 draws, seed 0); non-inferiority margins fixed before the runs: 2.0 points
+                   of macro F1 (primary metric) and 1.0 accuracy point (as stage 26).
 Preprocessing is label-free but transductive: the SPOT stretch and the per-band statistics are fitted once on 200 areas
 drawn from all folds (as stage 15).  A revisit the pack could not read is replaced by a readable one of the same area.
 Outputs ($PE_OUT): ws_par_onepass.json (+_probs.npz), ws_par_split_<recipe>_f<k>.json (+_probs.npz),
@@ -59,7 +60,8 @@ IN = os.environ.get("PE_WS_IN", "/kaggle/input/datasets/jucor1/worldstrat")
 ZEN = "https://zenodo.org/records/6810792/files/lr_dataset_l1c.tar.gz?download=1"
 K, C = 5, 7
 RGB = [3, 2, 1]  # L1C band order B1..B8, B8A, B9..B12
-MARGIN = 1.0
+MARGIN = 1.0  # non-inferiority margins, fixed before any parity result: 1 accuracy point (as stage 26) and,
+MARGIN_F1 = 2.0  # for macro F1, the primary WorldStrat metric (7 classes, two of them with < 60 areas), 2 points
 
 
 # ------------------------------------------------------------------ areas, labels, folds (as stage 15)
@@ -779,7 +781,7 @@ def analysis(rdir):
 
     y, f, classes = labels_folds()
     grp = sites()
-    out = {"margin_acc_points": MARGIN, "n_areas": int(len(y)), "n_sites": int(grp.max() + 1)}
+    out = {"margin_acc_points": MARGIN, "margin_f1_points": MARGIN_F1, "n_areas": int(len(y)), "n_sites": int(grp.max() + 1)}
     oof = {}
     for rec in sorted(RECIPES):
         P = np.zeros((len(y), C), np.float32)
@@ -827,7 +829,8 @@ def analysis(rdir):
             full = np.subtract(score(P, np.arange(len(y))), score(pr, np.arange(len(y))))
             lo, hi = np.percentile(d, 2.5, 0), np.percentile(d, 97.5, 0)
             cmp[k] = {"d_acc": float(full[0]), "d_acc_ci": [float(lo[0]), float(hi[0])], "d_f1": float(full[1]), "d_f1_ci": [float(lo[1]), float(hi[1])],
-                      "non_inferior_acc": bool(lo[0] > -MARGIN), "superior_acc": bool(lo[0] > 0)}
+                      "non_inferior_acc": bool(lo[0] > -MARGIN), "superior_acc": bool(lo[0] > 0),
+                      "non_inferior_f1": bool(lo[1] > -MARGIN_F1), "superior_f1": bool(lo[1] > 0)}
             print(f"{k:45s} dacc {full[0]:+.2f} [{lo[0]:+.2f},{hi[0]:+.2f}] df1 {full[1]:+.2f} [{lo[1]:+.2f},{hi[1]:+.2f}]", flush=True)
         out["vs_splitnn_vb"] = cmp
     json.dump(out, open(os.path.join(rdir, "ws_par_analysis.json"), "w"), indent=1)

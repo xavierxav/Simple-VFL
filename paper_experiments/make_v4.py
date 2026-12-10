@@ -80,7 +80,52 @@ st = get(md, "target_R4E3", "stop_after_r") or []
 macro("mdZeroFOne", st[0]["test_f1"] if st else None)
 
 # ---------------------------------------------------------------- WorldStrat parity (stage 28)
-wp = load("ws_par_analysis.json")  # filled once the runs are in
+wp = load("ws_par_analysis.json")
+WS = {"SplitVb": "split_vb", "SplitR": "split_r18", "SplitRin": "split_r18in", "Lora": "split_clipb_lora", "Nat": "fedonce_nat",
+      "Simclr": "fedonce_simclr", "BestSingle": "onepass_clip_l14|best_single", "Nested": "onepass_nested_64",
+      "NestedTwok": "onepass_nested_2048", "ClipL": "onepass_clip_l14|spot+s2", "ClipB": "onepass_clip_b16|spot+s2",
+      "Logits": "onepass_clip_l14|logits", "LogitsB": "onepass_clip_b16|logits", "Spot": "onepass_clip_l14|spot", "Stwo": "onepass_clip_l14|s2"}
+for tag, key in WS.items():
+    macro(f"wp{tag}FOne", get(wp, "scores", key, "f1"))
+    macro(f"wp{tag}Acc", get(wp, "scores", key, "acc"))
+    c = get(wp, "vs_splitnn_vb", key)
+    macro(f"wp{tag}DFOne", get(c, "d_f1"))
+    ci = get(c, "d_f1_ci") or [None, None]
+    macro(f"wp{tag}DFOneLo", ci[0])
+    macro(f"wp{tag}DFOneHi", ci[1])
+    macro(f"wp{tag}DAcc", get(c, "d_acc"))
+
+
+# ---------------------------------------------------------------- same-fold table (Table tab:samefolds)
+def cell(name):
+    return f"\\{name}" if name else "--"
+
+
+ROWS = [  # (group, method, encoder, sequential messages, VertiBench site folds acc, WorldStrat IPCC F1, MILK10k F1)
+    ("Without a foundation encoder", None),
+    ("SplitNN, VertiBench recipe", "ResNet-18, scratch", "$\\sim$5{,}000", "sfSnAcc", "wpSplitVbFOne", None),
+    ("Split learning", "ResNet-18, scratch", "$\\sim$1{,}000", None, "wpSplitRFOne", "mkSplitRFOne"),
+    ("Split learning", "ResNet-18, ImageNet", "$\\sim$1{,}000", None, "wpSplitRinFOne", "frMilkBestNonFound"),
+    ("FedOnce, Noise As Targets", "ResNet-18, own data", "1", "sxNatAcc", "wpNatFOne", None),
+    ("FedOnce, SimCLR", "ResNet-18, own data", "1", "sxSimclrAcc", "wpSimclrFOne", None),
+    ("FedOnce-FM: one upload of frozen features", None),
+    ("Best single party", "CLIP-L / DINOv2-g", "1", None, "wpBestSingleFOne", "mfGDerm"),
+    ("64 bytes per sample (PCA)", "DINOv2-g / CLIP-L", "1", "sfPrimAcc", "wpNestedFOne", None),
+    ("Full features", "CLIP-L / DINOv2-g", "1", "sfClipAcc", "wpClipLFOne", "frMilkBestOneShot"),
+    ("Interaction with a foundation encoder", None),
+    ("Logit heads", "CLIP-L / DINOv2-g", "$\\sim$300", "sxLgClipAcc", "wpLogitsFOne", "frMilkLogitBest"),
+    ("Split learning, LoRA", "CLIP-B / DINOv2-B", "$\\sim$1{,}000", "sxLoraAcc", "wpLoraFOne", "frMilkBest"),
+]
+lines = []
+for r in ROWS:
+    if r[1] is None:
+        lines.append(f"\\multicolumn{{6}}{{@{{}}l}}{{\\emph{{{r[0]}}}}}\\\\")
+    else:
+        lines.append(" & ".join([r[0], r[1], r[2], cell(r[3]), cell(r[4]), cell(r[5])]) + "\\\\")
+with open(os.path.join(OUT, "tab_samefolds.tex"), "w") as f:
+    f.write("\n".join(lines) + "\n")
+mk = json.load(open(os.path.join(RES, "milk_split.json"))) if os.path.exists(os.path.join(RES, "milk_split.json")) else {}
+macro("mkSplitRFOne", get(mk, "resnet18", "f1"))
 
 os.makedirs(OUT, exist_ok=True)
 with open(os.path.join(OUT, "macros_v4.tex"), "w") as f:
