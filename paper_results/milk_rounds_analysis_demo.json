@@ -1,0 +1,99 @@
+{
+ "split": {
+  "folds": [
+   0,
+   1,
+   2,
+   3,
+   4
+  ],
+  "final_f1": 63.186161483515754,
+  "final_f1_folds": [
+   63.530798618285274,
+   61.5217957368971,
+   64.24635504078586,
+   65.886056522413,
+   60.745801499197505
+  ],
+  "curve_end_of_epoch": [
+   {
+    "epoch": 1,
+    "messages": 90,
+    "test_f1": 45.55367458403621,
+    "test_f1_last_checkpoint_not_selected": true
+   },
+   {
+    "epoch": 2,
+    "messages": 177,
+    "test_f1": 51.510286183481035,
+    "test_f1_last_checkpoint_not_selected": true
+   },
+   {
+    "epoch": 3,
+    "messages": 264,
+    "test_f1": 53.65457911649262,
+    "test_f1_last_checkpoint_not_selected": true
+   },
+   {
+    "epoch": 4,
+    "messages": 351,
+    "test_f1": 59.90687750909598,
+    "test_f1_last_checkpoint_not_selected": true
+   },
+   {
+    "epoch": 5,
+    "messages": 438,
+    "test_f1": 62.3248226657329,
+    "test_f1_last_checkpoint_not_selected": true
+   },
+   {
+    "epoch": 6,
+    "messages": 525,
+    "test_f1": 61.91214212473496,
+    "test_f1_last_checkpoint_not_selected": true
+   },
+   {
+    "epoch": 7,
+    "messages": 612,
+    "test_f1": 62.71125000556403,
+    "test_f1_last_checkpoint_not_selected": true
+   },
+   {
+    "epoch": 8,
+    "messages": 699,
+    "test_f1": 62.66872449875609,
+    "test_f1_last_checkpoint_not_selected": true
+   },
+   {
+    "epoch": 9,
+    "messages": 786,
+    "test_f1": 62.670971173867976,
+    "test_f1_last_checkpoint_not_selected": true
+   },
+   {
+    "epoch": 10,
+    "messages": 873,
+    "test_f1": 62.904084403361104,
+    "test_f1_last_checkpoint_not_selected": true
+   }
+  ],
+  "early_steps": [
+   {
+    "step": 5,
+    "messages": 11,
+    "test_f1": 18.76888139180312
+   },
+   {
+    "step": 10,
+    "messages": 22,
+    "test_f1": 29.26660934849044
+   },
+   {
+    "step": 25,
+    "messages": 53,
+    "test_f1": 37.05791926672295
+   }
+  ],
+  "messages_total": 873
+ }
+}
