@@ -53,7 +53,7 @@ def expand(s):
 main = read("main.tex")
 preamble, body = main.split("\\begin{document}")
 body = body.split("\\end{document}")[0]
-macros = expand(read("gen/macros.tex")) + expand(read("gen/macros_frontier.tex")) if os.path.exists(os.path.join(SRC, "gen/macros_frontier.tex")) else expand(read("gen/macros.tex"))
+macros = "".join(expand(read(f)) for f in ("gen/macros.tex", "gen/macros_frontier.tex", "gen/macros_v4.tex") if os.path.exists(os.path.join(SRC, f)))
 macros += "\n\\newcommand{\\pmstd}[1]{{\\scriptsize$\\pm$#1}}\n"
 body = expand(body)
 
@@ -133,7 +133,10 @@ if len(parts) > 1:
 # ---------------------------------------------------------------- llncs front matter and float wrappers
 title = re.search(r"\\title\{(.+?)\}\n", body).group(1)
 body = re.sub(r"\\(title|titlerunning|author|authorrunning)\{.*?\}\n", "", body)
-body = re.sub(r"\\institute\{.*?\}\n", "", body, flags=re.S)
+_k = body.find("\\institute{")  # balanced braces: the block holds \email{...} lines
+if _k >= 0:
+    _, _e = braced(body, _k + len("\\institute"))
+    body = body[:_k] + body[_e:].lstrip("\n")
 body = body.replace("\\maketitle", "")
 body = re.sub(r"\\keywords\{(.*?)\}", lambda m: "\n\n\\textbf{Keywords:} " + m.group(1).replace("\\and", "·"), body, flags=re.S)
 body = body.replace("\\begin{abstract}", "\\section*{Abstract}\n").replace("\\end{abstract}", "")
