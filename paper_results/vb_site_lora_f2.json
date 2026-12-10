@@ -1,0 +1,20 @@
+{
+ "secs": 2556.598109483719,
+ "epochs": 10,
+ "bytes_total": 1449222144,
+ "bytes_per_train_sample": 540754.5313432836,
+ "trainable_params": 21732188,
+ "peak_mem_gb": 11.23584256,
+ "metrics": {
+  "acc": 78.58048162230672,
+  "auc": 86.64738957589724,
+  "f1": 61.610625190465186,
+  "bacc": 66.26021740224398
+ },
+ "fold": 2,
+ "seed": 2,
+ "kind": "clip_b16_lora",
+ "batch_size": 32,
+ "messages_train": 1690,
+ "done": true
+}
