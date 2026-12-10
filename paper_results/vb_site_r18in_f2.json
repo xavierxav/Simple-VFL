@@ -1,0 +1,20 @@
+{
+ "secs": 1421.965410709381,
+ "epochs": 20,
+ "bytes_total": 1919369216,
+ "bytes_per_train_sample": 716182.5432835821,
+ "trainable_params": 187023196,
+ "peak_mem_gb": 7.942275584,
+ "metrics": {
+  "acc": 74.65145754119138,
+  "auc": 81.4621451350202,
+  "f1": 57.981210261222614,
+  "bacc": 58.052201491642485
+ },
+ "fold": 2,
+ "seed": 2,
+ "kind": "resnet18_in",
+ "batch_size": 16,
+ "messages_train": 6740,
+ "done": true
+}
