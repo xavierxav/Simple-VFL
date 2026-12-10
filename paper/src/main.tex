@@ -17,6 +17,7 @@
 \newcommand{\pmstd}[1]{{\scriptsize$\pm$#1}}
 \InputIfFileExists{gen/macros.tex}{}{} % every number quoted in the text, generated from paper_results/
 \InputIfFileExists{gen/macros_frontier.tex}{}{} % numbers of the frontier figure (gen/frontier_points.csv)
+\InputIfFileExists{gen/macros_v4.tex}{}{} % same-fold comparisons (stages 26-29, make_v4.py)
 
 \begin{document}
 \title{Foundation Models and Natural Benchmarks for Image Vertical Federated Learning: When Is One Upload Enough?}
@@ -31,8 +32,8 @@
 \input{sec_abstract}
 \input{sec_intro}
 \input{sec_related}
-\input{sec_method}
 \input{sec_setup}
+\input{sec_method}
 \input{sec_frontier}
 \input{sec_server}
 \input{sec_discussion}
