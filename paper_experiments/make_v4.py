@@ -63,6 +63,9 @@ for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("Lg
     macro(f"sx{tag}Lo", ci[0])
     macro(f"sx{tag}Hi", ci[1])
 
+for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("LgB", "logits_clip_b16")):
+    macro(f"sx{tag}Msgs", get(sx, "costs", key, "messages_mean"), "{:.0f}")
+
 # ---------------------------------------------------------------- MILK10k rounds (stage 27)
 rd = load("milk_rounds_analysis.json")
 macro("rdSplitFOne", get(rd, "split", "final_f1"))
