@@ -28,6 +28,7 @@ import torch
 from pe_common import DEV, fmt, metrics_from_proba, predict_proba, robust_download, save_json, summarize, train_head
 
 ROOT = os.environ.get("PE_MILK", "/content/milk")
+SUF = "_demo" if os.environ.get("PE_MILK_GROUPS") == "demo" else ""  # result files of the demographic-grouped folds
 S3 = "https://isic-archive.s3.amazonaws.com/challenges/milk10k"
 DOI = "https://isic-archive.s3.amazonaws.com/dois/10.34970-648456"
 CLASSES11 = ["AKIEC", "BCC", "BEN_OTH", "BKL", "DF", "INF", "MAL_OTH", "MEL", "NV", "SCCKA", "VASC"]
@@ -109,11 +110,26 @@ def meta_features(les):
     return np.concatenate(cols, 1).astype(np.float32)
 
 
+def demo_groups(les):
+    """MILK10k publishes no patient identifier.  PE_MILK_GROUPS=demo groups lesions by (age, sex, skin tone): the lesions
+    of a patient photographed at one visit share all three, so they stay in one fold.  Distinct patients are merged and a
+    patient whose annotations differ across lesions can still be split: a sensitivity check, not patient independence."""
+    cols = [les[c].astype(object).where(les[c].notna(), "NA").astype(str).to_numpy() for c in ("age", "sex", "skin_tone")]
+    key = np.array(["|".join(t) for t in zip(*cols)])
+    return np.unique(key, return_inverse=True)[1]
+
+
 def folds(y, k=5):
-    from sklearn.model_selection import StratifiedKFold
+    from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 
     f = np.zeros(len(y), int)
-    for i, (_, te) in enumerate(StratifiedKFold(k, shuffle=True, random_state=0).split(np.zeros(len(y)), y)):
+    if os.environ.get("PE_MILK_GROUPS") == "demo":
+        g = demo_groups(lesions())
+        assert len(g) == len(y)
+        it = StratifiedGroupKFold(k, shuffle=True, random_state=0).split(np.zeros(len(y)), y, g)
+    else:
+        it = StratifiedKFold(k, shuffle=True, random_state=0).split(np.zeros(len(y)), y)
+    for i, (_, te) in enumerate(it):
         f[te] = i
     return [(np.where((f != i) & (f != (i + 1) % k))[0], np.where(f == (i + 1) % k)[0], np.where(f == i)[0]) for i in range(k)]
 
@@ -166,7 +182,8 @@ def heads(encoders):
     y = les["dx7"].to_numpy()
     F = folds(y)
     meta = meta_features(les)
-    path = os.path.join(os.environ.get("PE_OUT", "/content/results"), "milk_heads.json")
+    hname = f"milk_heads{SUF}.json"
+    path = os.path.join(os.environ.get("PE_OUT", "/content/results"), hname)
     res = __import__("json").load(open(path)) if os.path.exists(path) else {}
     res["n_lesions"], res["class_counts"], res["classes"] = int(len(y)), np.bincount(y, minlength=7).tolist(), CLASSES7
     res["fold_test_counts"] = [np.bincount(y[te], minlength=7).tolist() for _, _, te in F]
@@ -189,8 +206,8 @@ def heads(encoders):
                     runs.append(metrics_from_proba(y[te], predict_proba(m, X[te]).cpu().numpy()))
                 out[key] = summarize(runs)
                 print(f"{name:10s} {key:32s} {fmt(out[key])}", flush=True)
-            save_json("milk_heads.json", res)
-    save_json("milk_heads.json", res)
+            save_json(hname, res)
+    save_json(hname, res)
 
 
 # ------------------------------------------------------------------ split learning (price of freezing)
@@ -220,7 +237,7 @@ def split(kinds_list, epochs_of):
                           "epochs": infos[0]["epochs"], "trainable_params": infos[0]["trainable_params"], "peak_mem_gb": max(i["peak_mem_gb"] for i in infos)})
         print(kind, fmt(res[kind]), flush=True)
         save_json(f"{name}.json", res)
-        np.savez_compressed(os.path.join(os.environ.get("PE_OUT", "/content/results"), f"milk_split_oof_{kind}.npz"), y=y, proba=proba)
+        np.savez_compressed(os.path.join(os.environ.get("PE_OUT", "/content/results"), f"milk_split_oof_{kind}{SUF}.npz"), y=y, proba=proba)
 
 
 def main():

@@ -47,7 +47,7 @@ import torch.nn.functional as F
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pe_common import DEV, OUT, metrics_from_proba, predict_proba, save_json, seed_all, train_head  # noqa: E402
 from pe_split import SplitModel, _augment, _batch, _predict  # noqa: E402
-from s11_milk10k import ROOT, class_weights, folds, lesions, zscore  # noqa: E402
+from s11_milk10k import ROOT, SUF, class_weights, folds, lesions, zscore  # noqa: E402
 
 KIND = "dinov2_b_lora"
 LR_LORA, LR_TOP, WD, BS, EPOCHS = 5e-4, 1e-3, 1e-4, 64, 10
@@ -111,7 +111,7 @@ def finished(res, probs, f, keys):
 # ------------------------------------------------------------------ split learning with complete logs
 def run_split(fold_ids):
     y, Fo, parties = load()
-    name = "milk_rounds_split"
+    name = "milk_rounds_split" + SUF
     res, probs, npz = resume(name)
     for f in fold_ids:
         if finished(res, probs, f, (f"f{f}_final", f"f{f}_te")):
@@ -199,7 +199,7 @@ def run_split(fold_ids):
 # ------------------------------------------------------------------ few rendezvous
 def run_rounds(fold_ids, R, E, local="target", shrink=0.5):
     y, Fo, parties = load()
-    name = f"milk_rounds_R{R}E{E}" if local == "linear" else f"milk_rounds_{local}_R{R}E{E}"
+    name = (f"milk_rounds_R{R}E{E}" if local == "linear" else f"milk_rounds_{local}_R{R}E{E}") + SUF
     res, probs, npz = resume(name)
     yt = torch.as_tensor(y, device=DEV)
     assert R >= 1 and E >= 1, "round 0 (the one upload) is part of every run"
@@ -347,7 +347,7 @@ def analysis(rdir):
     import glob
 
     out = {}
-    sp = json.load(open(os.path.join(rdir, "milk_rounds_split.json")))
+    sp = json.load(open(os.path.join(rdir, f"milk_rounds_split{SUF}.json")))
     folds_ = sorted(int(f) for f, v in sp.items() if v.get("done"))
     fin = np.array([sp[str(f)]["final"]["f1"] for f in folds_])
     curve = []
@@ -362,8 +362,10 @@ def analysis(rdir):
             early.append({"step": st, "messages": recs[0]["messages"], "test_f1": float(np.mean([r["test_f1"] for r in recs]))})
     out["split"] = {"folds": folds_, "final_f1": float(fin.mean()), "final_f1_folds": fin.tolist(), "curve_end_of_epoch": curve, "early_steps": early,
                     "messages_total": sp[str(folds_[0])]["messages_total"]}
-    for path in sorted(glob.glob(os.path.join(rdir, "milk_rounds_*R*E*.json"))):
+    for path in sorted(glob.glob(os.path.join(rdir, f"milk_rounds_*R*E*{SUF}.json"))):
         name = os.path.basename(path)[len("milk_rounds_"):-5]
+        if not SUF and name.endswith("_demo"):  # results of the demographic-grouped folds are analysed separately
+            continue
         js = json.load(open(path))
         fs = sorted(int(f) for f, v in js.items() if v.get("done"))
         if not fs:
@@ -386,7 +388,7 @@ def analysis(rdir):
         out[name] = {"folds": fs, "R": R, "E": js[str(fs[0])]["E"], "stop_after_r": rows,
                      "fresh_test_f1_last_round": float(np.mean([q["fresh_test_f1"] for q in last])),
                      "warm_test_f1_last_round": float(np.mean([q.get("warm_test_f1", np.nan) for q in last]))}
-    json.dump(out, open(os.path.join(rdir, "milk_rounds_analysis.json"), "w"), indent=1)
+    json.dump(out, open(os.path.join(rdir, f"milk_rounds_analysis{SUF}.json"), "w"), indent=1)
     print(f"split learning: final {out['split']['final_f1']:.2f} F1 after {out['split']['messages_total']} messages; per epoch:",
           " ".join(f"{c['messages']}:{c['test_f1']:.1f}" for c in curve))
     for k, v in out.items():
