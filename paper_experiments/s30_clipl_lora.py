@@ -80,9 +80,12 @@ def build(K, n_cls, stats=None, config=None):
                     net = CLIPVisionModel.from_pretrained(L14)
             for p in net.parameters():
                 p.requires_grad_(False)
-            for layer in net.vision_model.encoder.layers:
-                layer.self_attn.q_proj = LoRALinear(layer.self_attn.q_proj, self.cur)
-                layer.self_attn.v_proj = LoRALinear(layer.self_attn.v_proj, self.cur)
+            # attention modules found by their q/v projections (the module tree differs across transformers versions)
+            attn = [m for m in net.modules() if isinstance(getattr(m, "q_proj", None), nn.Linear) and isinstance(getattr(m, "v_proj", None), nn.Linear)]
+            assert len(attn) == net.config.num_hidden_layers, f"{len(attn)} attention modules for {net.config.num_hidden_layers} layers"
+            for a in attn:
+                a.q_proj = LoRALinear(a.q_proj, self.cur)
+                a.v_proj = LoRALinear(a.v_proj, self.cur)
             self.net, self.dim = net, net.config.hidden_size
             if stats is not None:
                 self.register_buffer("m", torch.tensor(stats[0], dtype=torch.float32)[None, :, None, None])
