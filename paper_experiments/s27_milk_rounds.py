@@ -81,10 +81,13 @@ def scores(y, idx, logits):
     return {k: v * 100 for k, v in m.items()}, p
 
 
-def load():
+PARTIES = ("clin", "derm")
+
+
+def load(sel=PARTIES):
     les = lesions()
     y = les["dx7"].to_numpy()
-    parties = [np.load(f"{ROOT}/img_clin.npy"), np.load(f"{ROOT}/img_derm.npy")]
+    parties = [np.load(f"{ROOT}/img_{p}.npy") for p in sel]
     return y, folds(y), parties
 
 
@@ -109,9 +112,11 @@ def finished(res, probs, f, keys):
 
 
 # ------------------------------------------------------------------ split learning with complete logs
-def run_split(fold_ids):
-    y, Fo, parties = load()
-    name = "milk_rounds_split" + SUF
+def run_split(fold_ids, sel=PARTIES):
+    """sel: the image parties of the model; one party alone ("derm" or "clin") is that party adapting its encoder with the
+    labels, without federation (same recipe and seeds) -> milk_rounds_split_<party>.json."""
+    y, Fo, parties = load(sel)
+    name = "milk_rounds_split" + ("" if tuple(sel) == PARTIES else "_" + "+".join(sel)) + SUF
     res, probs, npz = resume(name)
     for f in fold_ids:
         if finished(res, probs, f, (f"f{f}_final", f"f{f}_te")):
@@ -119,7 +124,7 @@ def run_split(fold_ids):
         tr, va, te = Fo[f]
         seed_all(f)
         torch.cuda.reset_peak_memory_stats() if DEV.type == "cuda" else None
-        model = SplitModel([KIND, KIND], NCLS).to(DEV).to(memory_format=torch.channels_last)
+        model = SplitModel([KIND] * len(parties), NCLS).to(DEV).to(memory_format=torch.channels_last)
         groups = [{"params": [p for p in b.parameters() if p.requires_grad], "lr": LR_LORA} for b in model.bottoms]
         groups.append({"params": model.top.parameters(), "lr": LR_TOP})
         opt = torch.optim.AdamW(groups, weight_decay=WD)
@@ -366,6 +371,22 @@ def analysis(rdir):
             early.append({"step": st, "messages": recs[0]["messages"], "test_f1": float(np.mean([r["test_f1"] for r in recs]))})
     out["split"] = {"folds": folds_, "final_f1": float(fin.mean()), "final_f1_folds": fin.tolist(), "curve_end_of_epoch": curve, "early_steps": early,
                     "messages_total": sp[str(folds_[0])]["messages_total"]}
+    for one in PARTIES:  # one party adapting its encoder alone (no federation), same recipe, folds and seeds
+        p = os.path.join(rdir, f"milk_rounds_split_{one}{SUF}.json")
+        if not os.path.exists(p):
+            continue
+        js = json.load(open(p))
+        fs = [f for f in folds_ if js.get(str(f), {}).get("done")]
+        if not fs:
+            continue
+        a = np.array([js[str(f)]["final"]["f1"] for f in fs])
+        d = np.array([sp[str(f)]["final"]["f1"] for f in fs]) - a
+        out[f"split_{one}_only"] = {"folds": fs, "final_f1": float(a.mean()), "final_f1_folds": a.tolist(),
+                                    "final_acc": float(np.mean([js[str(f)]["final"]["acc"] for f in fs])),
+                                    "two_parties_minus_this": float(d.mean()), "two_parties_minus_this_sd": float(d.std(ddof=1)) if len(fs) > 1 else 0.0,
+                                    "two_parties_minus_this_folds": d.tolist(), "two_parties_wins": int((d > 0).sum()),
+                                    "messages_total": js[str(fs[0])]["messages_total"]}
+        print(f"split, {one} alone: {a.mean():.2f} F1; two parties minus {one} alone {d.mean():+.2f} +- {out[f'split_{one}_only']['two_parties_minus_this_sd']:.2f} ({int((d > 0).sum())}/{len(fs)} folds)")
     for path in sorted(glob.glob(os.path.join(rdir, f"milk_rounds_*R*E*{SUF}.json"))):
         name = os.path.basename(path)[len("milk_rounds_"):-5]
         if not SUF and name.endswith("_demo"):  # results of the demographic-grouped folds are analysed separately
@@ -409,12 +430,15 @@ def main():
     ap.add_argument("--E", type=int, default=1)
     ap.add_argument("--local", default="target", choices=["target", "linear"])
     ap.add_argument("--shrink", type=float, default=0.5)
+    ap.add_argument("--parties", default="clin,derm", help="split: image parties of the model (one alone: no federation)")
     a = ap.parse_args()
     fo = [int(x) for x in a.folds.split(",")]
     if a.mode == "analysis":
         analysis(a.rdir)
     elif a.mode == "split":
-        run_split(fo)
+        sel = tuple(a.parties.split(","))
+        assert set(sel) <= set(PARTIES) and sel, sel
+        run_split(fo, tuple(p for p in PARTIES if p in sel))
     else:
         run_rounds(fo, a.R, a.E, a.local, a.shrink)
 

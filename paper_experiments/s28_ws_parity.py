@@ -29,6 +29,7 @@ embeddings, one d-dimensional vector per area, as its one-upload features are av
           r18in    the same from ImageNet weights (peak 3e-4, 20 epochs); S2 RGB bands (3-channel stem).
           clipb_lora  CLIP-B/16 bottoms with LoRA r=16 on q/v (stages 11/27 recipe: 5e-4 LoRA, 1e-3 top, 10 epochs); S2
                    RGB upsampled to 224 px; gradient checkpointing.
+          clipl_lora  the same with CLIP-L/14 bottoms (stage 30).
   fedonce --method nat|simclr     FedOnce (stage 3 objectives, Adam 1e-3, cosine, batch 256, 100 epochs): each party
                    trains a ResNet-18 on its own images WITHOUT labels, on all areas (transductive, which favours
                    FedOnce; one random revisit per area and epoch for S2), uploads its features once (S2: mean over the 16
@@ -479,6 +480,8 @@ RECIPES = {
     "r18": dict(bottom="r18", s2_bands=list(range(13)), z=True, spot=224, s2=158, R=4, epochs=30, bs=64, aug=True, val=True, cw=True, lr=2e-3, top_lr=2e-3),
     "r18in": dict(bottom="r18in", s2_bands=RGB, z=True, spot=224, s2=158, R=4, epochs=20, bs=64, aug=True, val=True, cw=True, lr=3e-4, top_lr=1e-3),
     "clipb_lora": dict(bottom="clip_b16_lora", s2_bands=RGB, z=True, spot=224, s2=224, R=4, epochs=10, bs=64, aug=True, val=True, cw=True, lr=5e-4, top_lr=1e-3),
+    # the same with CLIP-L/14 bottoms, trained by stage 30 (shared frozen weights, exact chunked back-propagation)
+    "clipl_lora": dict(bottom="clip_l14_lora", s2_bands=RGB, z=True, spot=224, s2=224, R=4, epochs=10, bs=64, aug=True, val=True, cw=True, lr=5e-4, top_lr=1e-3),
 }
 
 
@@ -548,6 +551,10 @@ def split(recipe, fold_ids):
     from pe_common import DEV, metrics_from_proba, save_json, seed_all
     from pe_split import _augment
 
+    if recipe == "clipl_lora":  # 2 CLIP-L bottoms do not fit a T4 this way
+        from s30_clipl_lora import ws
+
+        return ws(fold_ids)
     cfg = RECIPES[recipe]
     D = Data()
     y, f, _ = labels_folds()

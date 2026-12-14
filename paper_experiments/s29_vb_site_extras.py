@@ -93,10 +93,15 @@ def logits():
 
 
 # kind -> (file tag, epochs, batch).  ResNet-18: the MILK10k epochs; batch 16 areas (256 images through 16 bottoms) fits a T4
-SPLIT = {"clip_b16_lora": ("lora", 10, 32), "resnet18_in": ("r18in", 20, 16)}
+SPLIT = {"clip_b16_lora": ("lora", 10, 32), "resnet18_in": ("r18in", 20, 16),
+         "clip_l14_lora": ("lora_l14", 10, 32)}  # CLIP-L/14 bottoms: trained by stage 30 (shared frozen weights)
 
 
 def lora(fold_ids, kind="clip_b16_lora"):
+    if kind == "clip_l14_lora":  # 16 CLIP-L bottoms do not fit a T4 this way
+        from s30_clipl_lora import vb
+
+        return vb(fold_ids)
     tag, epochs, bs = SPLIT[kind]
     if kind.endswith("_lora"):
         os.environ.setdefault("PE_GC", "1")  # 16 CLIP-B bottoms x 32 images keep ~46 GB of activations without checkpointing
