@@ -897,17 +897,18 @@ axes_figure(MK, YL[MK], (38.0, 65.5), 59.0, "fig_frontier_axes_milk")
 
 
 def axes_figure_both(rows, fname):
-    """Main-text figure: the three non-byte axes (messages, party compute, exposure; bytes are in fig_frontier), one row per benchmark.
-    rows: (bench, y-range, y-range of the exposure panel, height of the "one upload" pointer)."""
+    """Appendix figure: messages and party compute (bytes are in fig_frontier), one row per benchmark. Exposure is not an ordered
+    axis (only some inclusions are provable), so it is described in a table of the paper instead of plotted.
+    rows: (bench, y-range, y-range of the exposure panel (unused), height of the "one upload" pointer)."""
     H = 4.7
-    fig, axs = plt.subplots(len(rows), 3, figsize=(4.8, H), squeeze=False, gridspec_kw=dict(width_ratios=(1, 1, 1.55)))
+    fig, axs = plt.subplots(len(rows), 2, figsize=(4.8, H), squeeze=False)
     foot = []
     for r, (bench, yl, yl_exp, one_y) in enumerate(rows):
         pts = [p for p in P if p["benchmark"] == bench and p["in_pareto_set"]]
-        for c, axis in enumerate(("rounds", "gflops", "exposure")):
+        for c, axis in enumerate(("rounds", "gflops")):
             ax = axs[r, c]
             below, nox = frontier_panel(ax, bench, axis, yl_exp if axis == "exposure" else yl)
-            letter = "abcdefghijkl"[3 * r + c]
+            letter = "abcdefghijkl"[2 * r + c]
             ax.set_title(f"({letter}) " + ("messages", "party compute", "what the server sees")[c], fontsize=6.5, loc="left")
             ax.set_xlabel(("sequential messages", "party GFLOPs per image",
                            "most exposed  →  least exposed")[c] if r == len(rows) - 1 else "", fontsize=5.8)
@@ -933,8 +934,7 @@ def axes_figure_both(rows, fname):
                     ax.text(0.02, 0.03, "DP columns, left to right:\nPCA-16, PCA-64, full dim.", transform=ax.transAxes, ha="left",
                             va="bottom", **NOTE)
         axs[r, 0].set_ylabel(bench.replace(" Satellite", "") + "\n" + ("accuracy (%)" if bench == VB else "macro F1 (%)"), fontsize=6.5)
-        for c in (1, 2):
-            axs[r, c].set_ylabel("")
+        axs[r, 1].set_ylabel("")
     merged = {}
     for f in foot:
         merged.setdefault(f[4:], []).append(f[1])
