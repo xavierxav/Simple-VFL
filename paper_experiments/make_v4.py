@@ -52,10 +52,33 @@ for tag, key in (("Prim", "dinov2_g_pca16_2bit"), ("Twok", "nested_2048"), ("Cli
     macro(f"sf{tag}FOneLo", ci[0])
     macro(f"sf{tag}FOneHi", ci[1])
 
+macro("sfTwokFixAcc", get(sa, "dinov2_g_pca256_4bit", "oof_acc"))  # 2 KiB configuration fixed on the official split
+macro("sfNUnmatched", get(sa, "n_unmatched"), "{:d}")
+mo = get(sa, "clip_l14_full", "matched_only")  # areas with a confident WorldStrat match only
+macro("sfClipMatchDelta", get(mo, "delta_acc"))
+macro("sfClipMatchLo", (get(mo, "delta_acc_ci95") or [None, None])[0])
+macro("sfClipMatchHi", (get(mo, "delta_acc_ci95") or [None, None])[1])
+import sys  # noqa: E402
+
+sys.path.insert(0, HERE)
+from s26_vb_sitefolds import GRID  # noqa: E402  (PCA-k x bits candidates within 2 KiB for the 16 parties)
+
+macro("sfGridTwokN", len(GRID), "{:d}")
+macro("sfGridTwokKiB", sum(16 * d * b / 8 for d, b in GRID) / 1024)
+ng = None
+try:  # chance of top-10 re-identification among the MILK10k gallery (stage-21 macros)
+    import re
+
+    txt = open(os.path.join(OUT, "macros.tex")).read()
+    ng = int(re.search(r"\\giMilkNGal\}\{([0-9{},]+)\}", txt).group(1).replace("{,}", "").replace(",", ""))
+except (OSError, AttributeError, ValueError):
+    pass
+macro("giMilkChanceTen", 1000 / ng if ng else None, "{:.2f}")
+
 # ---------------------------------------------------------------- VertiBench site folds, extra methods (stage 29)
 sx = load("vb_site_extras_analysis.json")
 for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("LgB", "logits_clip_b16"), ("Nat", "fedonce_nat"),
-                 ("Simclr", "fedonce_simclr"), ("Lora", "lora_clip_b16"), ("Rin", "split_r18in")):
+                 ("Simclr", "fedonce_simclr"), ("Lora", "lora_clip_b16"), ("Rin", "split_r18in"), ("LoraL", "split_lora_l14")):
     r = get(sx, key)
     macro(f"sx{tag}Acc", get(r, "oof_acc"))
     macro(f"sx{tag}Delta", get(r, "delta_acc"))
@@ -63,7 +86,7 @@ for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("Lg
     macro(f"sx{tag}Lo", ci[0])
     macro(f"sx{tag}Hi", ci[1])
     vu = get(r, "vs_clip_l14_upload")  # split learning against one upload of CLIP-L features, same folds
-    if tag in ("Lora", "Rin"):
+    if tag in ("Lora", "Rin", "LoraL"):
         macro(f"sx{tag}VsUp", get(vu, "delta_acc"))
         macro(f"sx{tag}VsUpAbs", abs(get(vu, "delta_acc")) if get(vu, "delta_acc") is not None else None)
         macro(f"sx{tag}VsUpLo", (get(vu, "delta_acc_ci95") or [None, None])[0])
@@ -109,13 +132,20 @@ if lg:
 else:
     macro("mkLogitSameEncUpload", None)
 macro("mdSplitLesFOne", get(mdl, "split", "final_f1"))
+for one, tag in (("derm", "Derm"), ("clin", "Clin")):  # one image party adapting its encoder alone (no federation), lesion folds
+    r = get(rd, f"split_{one}_only")
+    macro(f"rdSplit{tag}OnlyFOne", get(r, "final_f1"))
+    macro(f"rdSplit{tag}OnlyGap", get(r, "two_parties_minus_this"))
+    macro(f"rdSplit{tag}OnlyGapSd", get(r, "two_parties_minus_this_sd"))
+    macro(f"rdSplit{tag}OnlyWins", get(r, "two_parties_wins"), "{:d}")
 
 # ---------------------------------------------------------------- WorldStrat parity (stage 28)
 wp = load("ws_par_analysis.json")
 WS = {"SplitVb": "split_vb", "SplitR": "split_r18", "SplitRin": "split_r18in", "Lora": "split_clipb_lora", "Nat": "fedonce_nat",
       "Simclr": "fedonce_simclr", "BestSingle": "onepass_clip_l14|best_single", "Nested": "onepass_nested_64",
       "NestedTwok": "onepass_nested_2048", "ClipL": "onepass_clip_l14|spot+s2", "ClipB": "onepass_clip_b16|spot+s2",
-      "Logits": "onepass_clip_l14|logits", "LogitsB": "onepass_clip_b16|logits", "Spot": "onepass_clip_l14|spot", "Stwo": "onepass_clip_l14|s2"}
+      "Logits": "onepass_clip_l14|logits", "LogitsB": "onepass_clip_b16|logits", "Spot": "onepass_clip_l14|spot", "Stwo": "onepass_clip_l14|s2",
+      "FixTwok": "onepass_grid_d256_b4", "NestedTwoFiveSix": "onepass_nested_256", "LoraL": "split_clipl_lora"}
 for tag, key in WS.items():
     macro(f"wp{tag}FOne", get(wp, "scores", key, "f1"))
     macro(f"wp{tag}Acc", get(wp, "scores", key, "acc"))
@@ -128,7 +158,9 @@ for tag, key in WS.items():
     ca = get(c, "d_acc_ci") or [None, None]
     macro(f"wp{tag}DAccLo", ca[0])
     macro(f"wp{tag}DAccHi", ca[1])
-for tag, key in (("Lora", "split_clipb_lora"), ("SplitVb", "split_vb"), ("Logits", "onepass_clip_l14|logits")):  # vs one upload of CLIP-L
+wo = load("ws_par_onepass.json")
+macro("wpClipLFOneFoldMean", get(wo, "clip_l14|spot+s2", "f1"))  # mean over folds (the scores above pool the out-of-fold predictions)
+for tag, key in (("Lora", "split_clipb_lora"), ("SplitVb", "split_vb"), ("Logits", "onepass_clip_l14|logits"), ("LoraL", "split_clipl_lora")):  # vs one upload of CLIP-L
     c = get(wp, "vs_clip_l14_upload", key)
     macro(f"wp{tag}VsUpFOne", get(c, "d_f1"))
     macro(f"wp{tag}VsUpFOneAbs", abs(c["d_f1"]) if c else None)
