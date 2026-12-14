@@ -417,7 +417,7 @@ def analysis(rdir):
     print(f"split learning: final {out['split']['final_f1']:.2f} F1 after {out['split']['messages_total']} messages; per epoch:",
           " ".join(f"{c['messages']}:{c['test_f1']:.1f}" for c in curve))
     for k, v in out.items():
-        if k != "split" and v.get("folds"):
+        if v.get("stop_after_r"):
             print(k, " ".join(f"r{q['rounds']}({q['messages']} msg):{q['test_f1']:.1f}" for q in v["stop_after_r"]))
 
 

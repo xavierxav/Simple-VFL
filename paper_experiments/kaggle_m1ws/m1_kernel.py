@@ -5,8 +5,9 @@ JOB = "ws": WorldStrat (packed arrays: kernel outputs of simple-vfl-ws-pack0/1).
            LoRA folds from a shared queue.
 JOB = "vb": VertiBench Satellite site folds (public archive of stage 1, packed by stage 26); both GPUs take CLIP-L LoRA
            folds from a shared queue.
-A fold starts only if, at the slowest fold duration seen so far (or a prior), it ends before the 12-hour session limit;
-folds left out are listed and run in a later version of the kernel.  Results and logs in /kaggle/working."""
+A task starts only if, at the slowest duration of its kind seen so far (or a prior), it ends before LIMIT_H hours, and
+is stopped at LIMIT_H in any case; deferred tasks are listed in logs/status.json (written after every task) and run in a
+later version of the kernel.  The kernel always exits 0 so that its outputs are kept.  Results and logs in /kaggle/working."""
 
 import glob
 import json
@@ -77,34 +78,46 @@ import torch  # noqa: E402
 n_gpu = max(1, torch.cuda.device_count())
 print("GPUs:", n_gpu, flush=True)
 lock = threading.Lock()
-seen = {}  # kind -> slowest duration (s)
+seen = {}  # kind -> slowest successful duration (s)
 status = {}
+expected = [t[0] for g in prefix for t in prefix[g]] + [t[0] for t in queue]
+
+
+def fits(kind):
+    est = seen.get(kind, PRIOR_H[kind] * 3600)
+    return time.time() - T0 + 1.05 * est <= LIMIT_H * 3600
 
 
 def worker(gpu):
     tasks = list(prefix.get(gpu, [])) if n_gpu > 1 else [t for g in sorted(prefix) for t in prefix[g]]
     while True:
-        if tasks:
-            name, kind, cmd = tasks.pop(0)
-        else:
-            with lock:
-                if not queue:
-                    return
-                name, kind, cmd = queue[0]
-                est = seen.get(kind, PRIOR_H[kind] * 3600)
-                if time.time() - T0 + 1.05 * est > LIMIT_H * 3600:
-                    status[name] = "not started: would end after the session limit"
-                    queue.pop(0)
-                    continue
-                queue.pop(0)
+        with lock:
+            if tasks:
+                name, kind, cmd = tasks.pop(0)
+            elif queue:
+                name, kind, cmd = queue.pop(0)
+            else:
+                return
+            if not fits(kind):
+                status[name] = "not started: would end after the session limit"
+                continue
         t = time.time()
-        with open(os.path.join(LOGS, f"{name}.log"), "w") as fh:
-            code = subprocess.run(["bash", "-c", cmd], cwd=CWD, env=dict(ENV, CUDA_VISIBLE_DEVICES=str(gpu)), stdout=fh, stderr=subprocess.STDOUT).returncode
+        try:
+            with open(os.path.join(LOGS, f"{name}.log"), "w") as fh:
+                left = max(60, LIMIT_H * 3600 - (time.time() - T0))  # hard stop: the session limit is never crossed
+                code = subprocess.run(["bash", "-c", cmd], cwd=CWD, env=dict(ENV, CUDA_VISIBLE_DEVICES=str(gpu)), stdout=fh,
+                                      stderr=subprocess.STDOUT, timeout=left).returncode
+            msg = f"exit {code}"
+        except subprocess.TimeoutExpired:
+            code, msg = -1, "stopped at the session limit"
+        except Exception as e:  # noqa: BLE001  (recorded, never silent)
+            code, msg = -2, f"driver error {e!r}"
         dur = time.time() - t
         with lock:
             if code == 0 and kind in ("ws", "vb"):
                 seen[kind] = max(seen.get(kind, 0), dur)
-            status[name] = f"exit {code} after {dur / 3600:.2f} h on GPU {gpu}"
+            status[name] = f"{msg} after {dur / 3600:.2f} h on GPU {gpu}"
+            json.dump(status, open(os.path.join(LOGS, "status.json"), "w"), indent=1)
         print(f"[{time.time() - T0:.0f}s] {name}: {status[name]}", flush=True)
 
 
@@ -116,8 +129,12 @@ while any(th.is_alive() for th in threads):
     for lg in sorted(glob.glob(os.path.join(LOGS, "*.log"))):
         lines = open(lg, errors="ignore").read().strip().splitlines()
         print(f"[{time.time() - T0:.0f}s] {os.path.basename(lg)}: {lines[-1][:160] if lines else ''}", flush=True)
+for name in expected:
+    status.setdefault(name, "no status: driver thread died")
 json.dump(status, open(os.path.join(LOGS, "status.json"), "w"), indent=1)
 print(json.dumps(status, indent=1), flush=True)
-ok = all(v.startswith("exit 0") for v in status.values())
-print(("ALL DONE" if ok else "INCOMPLETE") + f" in {time.time() - T0:.0f}s", flush=True)
-sys.exit(0 if ok else 1)
+done = [n for n in expected if status[n].startswith("exit 0")]
+left = [n for n in expected if status[n].startswith("not started")]
+failed = [n for n in expected if n not in done and n not in left]
+print(("ALL DONE" if len(done) == len(expected) else f"PARTIAL: deferred {left}, failed {failed}") + f" in {time.time() - T0:.0f}s", flush=True)
+sys.exit(0)  # the kernel always ends normally so that its outputs are kept; logs/status.json is the verdict
