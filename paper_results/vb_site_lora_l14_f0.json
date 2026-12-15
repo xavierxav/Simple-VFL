@@ -1,0 +1,73 @@
+{
+ "secs": 19779.5745947361,
+ "epochs": 10,
+ "bytes_total": 1931182080,
+ "bytes_per_train_sample": 722477.3961840628,
+ "trainable_params": 41556828,
+ "peak_mem_gb": 6.723402752,
+ "log": [
+  {
+   "epoch": 1,
+   "val_loss": 0.8624763488769531,
+   "secs": 1980.920726776123
+  },
+  {
+   "epoch": 2,
+   "val_loss": 0.9392850995063782,
+   "secs": 3946.0583353042603
+  },
+  {
+   "epoch": 3,
+   "val_loss": 0.8888362646102905,
+   "secs": 5904.991696596146
+  },
+  {
+   "epoch": 4,
+   "val_loss": 1.2614983320236206,
+   "secs": 7858.27002120018
+  },
+  {
+   "epoch": 5,
+   "val_loss": 1.046218752861023,
+   "secs": 9812.766343832016
+  },
+  {
+   "epoch": 6,
+   "val_loss": 1.1321779489517212,
+   "secs": 11762.73827624321
+  },
+  {
+   "epoch": 7,
+   "val_loss": 1.0973484516143799,
+   "secs": 13730.675582885742
+  },
+  {
+   "epoch": 8,
+   "val_loss": 1.096422791481018,
+   "secs": 15705.414013147354
+  },
+  {
+   "epoch": 9,
+   "val_loss": 1.1464248895645142,
+   "secs": 17665.50048160553
+  },
+  {
+   "epoch": 10,
+   "val_loss": 1.1167776584625244,
+   "secs": 19612.965707302094
+  }
+ ],
+ "metrics": {
+  "acc": 81.91082802547771,
+  "auc": 84.66766997127561,
+  "f1": 64.99223641506364,
+  "bacc": 65.01558170070281
+ },
+ "fold": 0,
+ "seed": 0,
+ "kind": "clip_l14_lora",
+ "batch_size": 32,
+ "messages_train": 1690,
+ "implementation": "s30: shared frozen CLIP-L, one LoRA per party, exact chunked back-propagation",
+ "done": true
+}
