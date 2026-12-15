@@ -494,7 +494,7 @@ if msplit or milk:
         macro("fzLoraOverBest", f1(d.mean()))
         macro("fzLoraOverBestSd", f1(d.std(ddof=1)))
         macro("fzLoraOverBestWins", str(int((d > 0).sum())))
-        # folds share 3/4 of their training lesions: corrected resampled t-test (Nadeau & Bengio, 2003)
+        # the 5 runs share 3/4 of their training+validation lesions: corrected resampled t-test (Nadeau & Bengio, 2003)
         from scipy import stats
         k = len(d)
         se = d.std(ddof=1) * np.sqrt(1 / k + 1 / (k - 1))

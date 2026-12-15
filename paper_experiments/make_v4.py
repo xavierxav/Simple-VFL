@@ -145,7 +145,7 @@ for one, tag in (("derm", "Derm"), ("clin", "Clin")):  # one image party adaptin
 
 
 def nb_p(d):
-    """Corrected resampled t-test (Nadeau & Bengio, 2003) for k-fold differences: training sets overlap by (k-2)/(k-1)."""
+    """Corrected resampled t-test (Nadeau & Bengio, 2003) for k-fold differences: training+validation sets overlap by (k-2)/(k-1)."""
     from scipy import stats
     k = len(d)
     se = np.std(d, ddof=1) * np.sqrt(1 / k + 1 / (k - 1))
