@@ -22,6 +22,7 @@ vb_site_lora_l14_f{k}.json (+_probs.npz; s29 analysis, kind clip_l14_lora).
 
   python s30_clipl_lora.py ws --folds 0,1,2
   python s30_clipl_lora.py vb --folds 0,1
+  python s30_clipl_lora.py vb --folds 0,1 --lr-lora 1e-4 --epochs 5   (lower-rate recipe; outputs vb_site_lora_l14_lr1e-4_e5_f{k})
   python s30_clipl_lora.py check          (CPU: chunked gradients == plain back-propagation, on a small random CLIP)
 """
 
@@ -40,6 +41,7 @@ sys.path.insert(0, HERE)
 L14 = "openai/clip-vit-large-patch14"
 RANK, ALPHA = 16, 16
 LR_LORA, LR_TOP, WD, EPOCHS = 5e-4, 1e-3, 1e-4, 10
+EPOCHS_VB = None  # --epochs (vb): None keeps stage 29's 10 epochs
 CHUNK = int(os.environ.get("PE_CHUNK", "16"))  # images per re-run chunk with gradients (activations kept)
 CHUNK_NG = int(os.environ.get("PE_CHUNK_NG", "64"))  # images per chunk without gradients
 OUTD = os.environ.get("PE_OUT", "/content/results")
@@ -295,6 +297,9 @@ def vb(fold_ids):
     from s29_vb_site_extras import SPLIT
 
     tag, epochs, bs = SPLIT["clip_l14_lora"]
+    if EPOCHS_VB is not None or LR_LORA != 5e-4:  # another recipe: its own outputs, never the reference ones
+        epochs = EPOCHS_VB or epochs
+        tag = f"{tag}_lr{LR_LORA:.0e}_e{epochs}".replace("e-0", "e-")
     fold, group = load_folds()
     y = all_labels()
     yt = torch.as_tensor(y, device=DEV)
@@ -349,6 +354,7 @@ def vb(fold_ids):
                 "trainable_params": int(sum(q.numel() for q in model.parameters() if q.requires_grad)),
                 "peak_mem_gb": torch.cuda.max_memory_allocated() / 1e9 if DEV.type == "cuda" else 0.0, "log": log,
                 "metrics": {k: float(v) * 100 for k, v in m.items()}, "fold": f, "seed": f, "kind": "clip_l14_lora", "batch_size": bs,
+                "lr_lora": LR_LORA, "lr_top": LR_TOP, "tag": tag,
                 "messages_train": 2 * steps + epochs, "implementation": "s30: shared frozen CLIP-L, one LoRA per party, exact chunked back-propagation",
                 "done": True}
         save_npz(pz, te=te, y=y[te], p=p.astype(np.float32))
@@ -416,7 +422,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=["ws", "vb", "check"])
     ap.add_argument("--folds", default="0,1,2,3,4")
+    ap.add_argument("--lr-lora", type=float, default=None, help="vb: peak LoRA learning rate (default 5e-4)")
+    ap.add_argument("--epochs", type=int, default=None, help="vb: epochs (default 10)")
     a = ap.parse_args()
+    global LR_LORA, EPOCHS_VB
+    if a.lr_lora is not None or a.epochs is not None:
+        assert a.mode == "vb", "--lr-lora/--epochs: vb only"
+        LR_LORA = a.lr_lora if a.lr_lora is not None else LR_LORA
+        EPOCHS_VB = a.epochs
     fo = [int(x) for x in a.folds.split(",") if x != ""]
     if a.mode == "ws":
         ws(fo)
