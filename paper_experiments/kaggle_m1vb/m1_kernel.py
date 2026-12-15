@@ -19,9 +19,9 @@ import threading
 import time
 
 JOB = "vb"
-FOLDS = [0, 1, 2, 3, 4]
+FOLDS = [2, 3]  # folds 0 and 1 done in version 2; fold 4 runs with the WorldStrat leftovers
 LIMIT_H = 11.4  # hours of the session by which every fold must have finished
-PRIOR_H = {"ws": 3.0, "vb": 4.5, "milk": 1.0}  # fold duration assumed until one is measured
+PRIOR_H = {"ws": 3.0, "vb": 5.6, "milk": 1.0}  # fold duration assumed until one is measured
 BR = "claude/simple-vfl-paper-publication-qx73nw"
 REPO = "/tmp/repo"
 OUT, LOGS = "/kaggle/working/results", "/kaggle/working/logs"
