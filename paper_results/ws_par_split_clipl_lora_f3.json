@@ -1,0 +1,136 @@
+{
+ "recipe": "clipl_lora",
+ "cfg": {
+  "bottom": "clip_l14_lora",
+  "s2_bands": [
+   3,
+   2,
+   1
+  ],
+  "z": true,
+  "spot": 224,
+  "s2": 224,
+  "R": 4,
+  "epochs": 10,
+  "bs": 64,
+  "aug": true,
+  "val": true,
+  "cw": true,
+  "lr": 0.0005,
+  "top_lr": 0.001
+ },
+ "fold": 3,
+ "n_train": 2386,
+ "n_val": 762,
+ "n_test": 777,
+ "steps_per_epoch": 38,
+ "embedding_dims": [
+  1024,
+  1024
+ ],
+ "log": [
+  {
+   "tag": "ep1",
+   "epoch": 1,
+   "train_loss": 1.3011989129858665,
+   "val_loss": 0.8771748542785645,
+   "messages": 77,
+   "secs": 837.8978109359741,
+   "best": true
+  },
+  {
+   "tag": "ep2",
+   "epoch": 2,
+   "train_loss": 0.905861842462423,
+   "val_loss": 1.0120372772216797,
+   "messages": 154,
+   "secs": 1676.3914358615875
+  },
+  {
+   "tag": "ep3",
+   "epoch": 3,
+   "train_loss": 0.6747064655404679,
+   "val_loss": 0.915906548500061,
+   "messages": 231,
+   "secs": 2514.596505880356
+  },
+  {
+   "tag": "ep4",
+   "epoch": 4,
+   "train_loss": 0.5435502067995192,
+   "val_loss": 0.7935052514076233,
+   "messages": 308,
+   "secs": 3349.8386454582214,
+   "best": true
+  },
+  {
+   "tag": "ep5",
+   "epoch": 5,
+   "train_loss": 0.3759693485643318,
+   "val_loss": 0.7989845871925354,
+   "messages": 385,
+   "secs": 4184.886684656143
+  },
+  {
+   "tag": "ep6",
+   "epoch": 6,
+   "train_loss": 0.26182187155626047,
+   "val_loss": 0.7846279740333557,
+   "messages": 462,
+   "secs": 5015.84972858429,
+   "best": true
+  },
+  {
+   "tag": "ep7",
+   "epoch": 7,
+   "train_loss": 0.17735610140389188,
+   "val_loss": 0.8297588229179382,
+   "messages": 539,
+   "secs": 5845.0661408901215
+  },
+  {
+   "tag": "ep8",
+   "epoch": 8,
+   "train_loss": 0.12900894696684514,
+   "val_loss": 0.8176375031471252,
+   "messages": 616,
+   "secs": 6674.47238779068
+  },
+  {
+   "tag": "ep9",
+   "epoch": 9,
+   "train_loss": 0.10875307036640258,
+   "val_loss": 0.8307411670684814,
+   "messages": 693,
+   "secs": 7502.560791254044
+  },
+  {
+   "tag": "ep10",
+   "epoch": 10,
+   "train_loss": 0.105964637499643,
+   "val_loss": 0.8361023664474487,
+   "messages": 770,
+   "secs": 8328.74729847908
+  }
+ ],
+ "trainable_params": 5203735,
+ "peak_mem_gb": 5.880047616,
+ "gpu": "Tesla T4",
+ "final": {
+  "acc": 75.93307593307593,
+  "auc": 92.16459496434523,
+  "f1": 52.89412985968052,
+  "bacc": 55.542604000357635
+ },
+ "final_from": "ep6",
+ "messages_total": 770,
+ "bytes": {
+  "train": 195461120,
+  "val": 31211520,
+  "test": 3182592
+ },
+ "bytes_total_per_train_sample": 96334.96730930428,
+ "secs": 8535.924436569214,
+ "implementation": "s30: shared frozen CLIP-L, one LoRA per party, exact chunked back-propagation",
+ "done": true
+}
