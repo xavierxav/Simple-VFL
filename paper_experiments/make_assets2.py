@@ -656,7 +656,7 @@ if par:
     sel = {}
     for B in budgets:
         cand = [p for p in par if p["bytes_per_sample"] <= B]
-        best = max(cand, key=lambda p: p["val_acc"])
+        best = max(cand, key=lambda p: (round(p["val_acc"], 4), -p["bytes_per_sample"]))  # equal validation accuracy: the cheaper one
         sel[B] = best
         ax.scatter([best["bytes_per_sample"]], [best["acc"]], s=40, facecolors="none", edgecolors="k", lw=0.8, zorder=5)
     ax.set_xscale("log", base=2)
@@ -1136,6 +1136,15 @@ if all(os.path.exists(f) for f in _pf.values()):
     macro("pairLoraHeadLo", f1(_q["lo"]))
     macro("pairLoraHeadHi", f1(_q["hi"]))
     macro("pairLoraHeadP", f"{{=}}{_q['mcnemar_p']:.3f}" if _q["mcnemar_p"] >= 0.001 else "{<}0.001")
+    # seed by seed (seed i of LoRA against seed i of the other method): ensembles favour the unstable method
+    _acc = {t: (P[:3].argmax(2) == _y[None]).mean(1) * 100 for t, P in _P.items()}
+    for t in ("ClipB", "Sn"):
+        _d = _acc["Lora"] - _acc[t]
+        macro(f"seedPairLora{t}Min", f1(_d.min()))
+        macro(f"seedPairLora{t}Max", f1(_d.max()))
+        macro(f"seedPairLora{t}Mean", f1(_d.mean()))
+    for t in ("Lora", "ClipB", "Sn", "Clip"):
+        macro(f"ensGain{t}", f1((_P[t][:3].mean(0).argmax(1) == _y).mean() * 100 - _acc[t].mean()))
     # Holm over the eight comparisons with the reproduced SplitNN (all test images)
     _ps = sorted((ana["paired"][k]["all"]["mcnemar_p"], t) for k, t in AU.items() if k in ana.get("paired", {}))
     _m, _surv, _stop = len(_ps), [], False
