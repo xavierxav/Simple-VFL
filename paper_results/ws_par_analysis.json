@@ -10,6 +10,13 @@
   3,
   4
  ],
+ "split_clipl_lora_folds_done": [
+  0,
+  1,
+  2,
+  3,
+  4
+ ],
  "split_r18_folds_done": [
   0,
   1,
@@ -35,6 +42,10 @@
   "split_clipb_lora": {
    "acc": 74.72611464968153,
    "f1": 56.30330541694808
+  },
+  "split_clipl_lora": {
+   "acc": 76.2547770700637,
+   "f1": 58.87901745023342
   },
   "split_r18": {
    "acc": 66.67515923566879,
@@ -260,6 +271,22 @@
    "non_inferior_acc": false,
    "superior_acc": false,
    "non_inferior_f1": false,
+   "superior_f1": false
+  },
+  "split_clipl_lora": {
+   "d_acc": -0.509554140127392,
+   "d_acc_ci": [
+    -2.0308799306570364,
+    1.0020730505807713
+   ],
+   "d_f1": 3.529479502544369,
+   "d_f1_ci": [
+    -1.2063975028181197,
+    7.9653966132089815
+   ],
+   "non_inferior_acc": false,
+   "superior_acc": false,
+   "non_inferior_f1": true,
    "superior_f1": false
   },
   "split_r18": {
@@ -612,6 +639,22 @@
     0.21756779904190832
    ],
    "non_inferior_acc": false,
+   "superior_acc": false,
+   "non_inferior_f1": false,
+   "superior_f1": false
+  },
+  "split_clipl_lora": {
+   "d_acc": 0.5605095541401255,
+   "d_acc_ci": [
+    -0.48297205828539164,
+    1.5864864271157522
+   ],
+   "d_f1": 0.3665838810593556,
+   "d_f1_ci": [
+    -2.7495587121850655,
+    3.192560939230869
+   ],
+   "non_inferior_acc": true,
    "superior_acc": false,
    "non_inferior_f1": false,
    "superior_f1": false
