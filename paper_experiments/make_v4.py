@@ -8,6 +8,7 @@ prints as a bold '??', so the paper compiles while runs are pending.
 
 import json
 import os
+import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RES = os.path.join(HERE, "..", "paper_results")
@@ -138,6 +139,37 @@ for one, tag in (("derm", "Derm"), ("clin", "Clin")):  # one image party adaptin
     macro(f"rdSplit{tag}OnlyGap", get(r, "two_parties_minus_this"))
     macro(f"rdSplit{tag}OnlyGapSd", get(r, "two_parties_minus_this_sd"))
     macro(f"rdSplit{tag}OnlyWins", get(r, "two_parties_wins"), "{:d}")
+
+
+def nb_p(d):
+    """Corrected resampled t-test (Nadeau & Bengio, 2003) for k-fold differences: training sets overlap by (k-2)/(k-1)."""
+    from scipy import stats
+    k = len(d)
+    se = np.std(d, ddof=1) * np.sqrt(1 / k + 1 / (k - 1))
+    return float(2 * stats.t.sf(abs(np.mean(d)) / se, k - 1))
+
+
+# dermoscopy alone with LoRA against the best two-party upload (DINOv2-g, 8 views, late fusion), paired by lesion fold
+best = get(load("milk_reg.json"), "dinov2_g", "late fusion (fixed 0.5)|views mean", "f1s")
+der = get(rd, "split_derm_only", "final_f1_folds")
+if best and der and len(best) == len(der):
+    d = np.array(der) - np.array(best)
+    macro("rdSplitDermOnlyOverBest", d.mean())
+    macro("rdSplitDermOnlyOverBestSd", d.std(ddof=1))
+    macro("rdSplitDermOnlyOverBestWins", int((d > 0).sum()), "{:d}")
+    macro("rdSplitDermOnlyOverBestP", nb_p(d), "{:.2f}")
+    macro("rdSplitDermOnlyGapP", nb_p(np.array(get(rd, "split_derm_only", "two_parties_minus_this_folds"))), "{:.2f}")
+else:
+    for n in ("OverBest", "OverBestSd", "OverBestWins", "OverBestP", "GapP"):
+        macro(f"rdSplitDermOnly{n}", None)
+# one encoder (DINOv2-B), one or two image parties, frozen (8 views, late fusion) or adapted with LoRA by split learning
+regb = get(load("milk_reg.json"), "dinov2_b") or {}
+fd, ft = get(regb, "derm|views mean", "f1"), get(regb, "late fusion (fixed 0.5)|views mean", "f1")
+ld, lt = get(rd, "split_derm_only", "final_f1"), get(rd, "split", "final_f1")
+macro("rdFrozenDermB", fd)
+macro("rdSecondFrozen", ft - fd if fd and ft else None)
+macro("rdAdaptOne", ld - fd if fd and ld else None)
+macro("rdAdaptTwo", lt - ft if ft and lt else None)
 
 # ---------------------------------------------------------------- WorldStrat parity (stage 28)
 wp = load("ws_par_analysis.json")

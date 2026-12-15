@@ -175,6 +175,24 @@ With 3{,}100 training lesions and 2--3k input dimensions, the concatenation head
 \paragraph{Frozen versus adapted under the same recipe.}
 The frozen and adapted rows of Table~\ref{tab:freeze} differ in more than freezing (augmentation, head, standardisation, optimiser and schedule). In a paired re-run we therefore use the same split-learning recipe with frozen and LoRA bottoms. For DINOv2-B this gives \srFrozenB\,\% macro F1 frozen versus \srLoraB\,\% with LoRA (paired gain $\srGapB\pm\srGapSdB$ points, \srWinsB/5 folds); for CLIP-B, \srFrozenCb\,\% versus \srLoraCb\,\% ($\srGapCb\pm\srGapSdCb$ points, \srWinsCb/5 folds). Relative to the one-upload MLPs, freezing under the split recipe shifts F1 by $\srVsHeadB$ and $\srVsHeadCb$ points, respectively, so the larger same-recipe LoRA gain for CLIP-B partly reflects its weaker frozen baseline under that recipe. Adaptation wins on MILK10k under both recipes.
 
+\paragraph{One party or two, frozen or adapted.}
+To separate the gain of federation from that of adaptation, we re-ran LoRA split learning with DINOv2-B bottoms on the same lesion folds and seeds with one image party only (Table~\ref{tab:milkfour}). The second party adds about as much whether the encoder is frozen or adapted, and adaptation adds about as much with one party as with two. The dermoscopic party alone gets most of the adapted score; the clinical party alone stays far below, and adding the dermoscopic party to it gains $\rdSplitClinOnlyGap\pm\rdSplitClinOnlyGapSd$ points (\rdSplitClinOnlyWins/5 folds).
+
+\begin{table}[tbp]
+\caption{MILK10k, one encoder (DINOv2-B): macro F1 (\%) with one or two image parties, frozen (one upload, 8 views, late fusion for two parties) or adapted with LoRA by split learning (same recipe, same folds and seeds), means over 5 lesion folds. Second party: paired gain, mean\,$\pm$\,std over folds, folds won and corrected resampled $t$-test~\cite{nadeau2003inference}.}\label{tab:milkfour}
+\centering\scriptsize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Encoder & Dermoscopy alone & Clinical + dermoscopy & Second party\\
+\midrule
+Frozen, one upload & \rdFrozenDermB & \fzViewsB & $+\rdSecondFrozen$\\
+LoRA, split learning & \rdSplitDermOnlyFOne & \rdSplitFOne & $+\rdSplitDermOnlyGap\pm\rdSplitDermOnlyGapSd$ (\rdSplitDermOnlyWins/5, $p=\rdSplitDermOnlyGapP$)\\
+\midrule
+Adaptation & $+\rdAdaptOne$ & $+\rdAdaptTwo$ & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
 \begin{table}[tbp]
 \caption{MILK10k: macro F1 (\%) of one-upload heads on frozen features for every combination of parties (5 folds, class-balanced MLP head). Bottom: the usual practice of splitting one image into a left and a right party.}\label{tab:milk}
 \centering\scriptsize
