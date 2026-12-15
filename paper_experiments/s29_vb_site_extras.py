@@ -269,7 +269,13 @@ def analysis(rdir):
         if name.startswith(("lora_", "split_")) and c_up is not None:  # interaction against one upload of CLIP-L features
             d2 = c - c_up
             b2 = np.array([d2[ix].mean() * 100 for ix in draws])
-            out[name]["vs_clip_l14_upload"] = {"delta_acc": d2.mean() * 100, "delta_acc_ci95": np.percentile(b2, [2.5, 97.5]).tolist()}
+            pu = zf["clip_l14_full"].argmax(2)  # macro F1 against the upload (mean of its seeds), same site draws
+            f1u = lambda ix: np.mean([f1(pu[s], ix) for s in range(len(pu))])
+            f1m = lambda ix: np.mean([f1(pred[s], ix) for s in range(len(P))])
+            bf2 = np.array([f1m(ix) - f1u(ix) for ix in draws[:2000]])
+            out[name]["vs_clip_l14_upload"] = {"delta_acc": d2.mean() * 100, "delta_acc_ci95": np.percentile(b2, [2.5, 97.5]).tolist(),
+                                               "delta_f1": f1m(np.arange(len(y))) - f1u(np.arange(len(y))),
+                                               "delta_f1_ci95": np.percentile(bf2, [2.5, 97.5]).tolist()}
         print(name, json.dumps(out[name], default=float), flush=True)
     for jp in sorted(glob.glob(os.path.join(rdir, "vb_site_x_logits_*.json"))):  # logit heads: messages and bytes per run
         info = json.load(open(jp))

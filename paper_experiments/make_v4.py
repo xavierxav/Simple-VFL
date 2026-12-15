@@ -92,11 +92,14 @@ for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("Lg
         macro(f"sx{tag}VsUpAbs", abs(get(vu, "delta_acc")) if get(vu, "delta_acc") is not None else None)
         macro(f"sx{tag}VsUpLo", (get(vu, "delta_acc_ci95") or [None, None])[0])
         macro(f"sx{tag}VsUpHi", (get(vu, "delta_acc_ci95") or [None, None])[1])
+        macro(f"sx{tag}VsUpFOne", get(vu, "delta_f1"))
+        macro(f"sx{tag}VsUpFOneLo", (get(vu, "delta_f1_ci95") or [None, None])[0])
+        macro(f"sx{tag}VsUpFOneHi", (get(vu, "delta_f1_ci95") or [None, None])[1])
 
 for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("LgB", "logits_clip_b16")):
     macro(f"sx{tag}Msgs", get(sx, "costs", key, "messages_mean"), "{:.0f}")
 
-for tag, rec in (("Rin", "r18in"), ("Lora", "lora")):  # split learning on the site folds: sequential training messages, mean over folds
+for tag, rec in (("Rin", "r18in"), ("Lora", "lora"), ("LoraL", "lora_l14")):  # split learning on the site folds: sequential training messages, mean over folds
     js = [load(f"vb_site_{rec}_f{k}.json") for k in range(5)]
     js = [j for j in js if j and j.get("done")]
     macro(f"sx{tag}Msgs", sum(j["messages_train"] for j in js) / 5 if len(js) == 5 else None, "{:,.0f}")
@@ -231,6 +234,8 @@ ROWS = [  # (group, method, encoder, sequential messages (range over the benchma
     ("Interaction with a foundation encoder", None),
     ("Logit heads", "CLIP-L / DINOv2-g", "200--300", "sxLgClipAcc", "wpLogitsFOne", "frMilkLogitBest"),
     ("Split learning, LoRA", "CLIP-B / DINOv2-B", "750--1{,}700", "sxLoraAcc", "wpLoraFOne", "frMilkBest"),
+    ("Split learning, LoRA", "CLIP-L / --", "750--1{,}700", "sxLoraLAcc", "wpLoraLFOne", None),
+    ("\\quad dermoscopic party alone", "-- / DINOv2-B", "1{,}000", None, None, "rdSplitDermOnlyFOne"),
 ]
 lines = []
 for r in ROWS:
