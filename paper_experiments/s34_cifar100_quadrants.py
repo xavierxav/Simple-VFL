@@ -2,16 +2,16 @@
 
 Tests whether adapting foundation encoders with LoRA yields a larger gain when parties are strongly complementary
 (CIFAR-100 cut into 16x16 quadrants upsampled to 224x224, where 4 quadrants beat 1 quadrant by ~20+ points), via a
-2x3 comparison (solo q3 vs K=4 quadrants) x (one upload frozen, same-recipe split frozen, same-recipe split LoRA)
+2x3 comparison (solo q3 vs K=4 quadrants) x (one upload frozen, distributional-parity split frozen, split LoRA)
 for CLIP-B/16 and DINOv2-B (3 seeds, s14_classic 45k/5k/10k split), reporting the interaction term:
   Delta_inter = (LoRA_4 - Frozen_4) - (LoRA_1 - Frozen_1).
 
   python s34_cifar100_quadrants.py oneupload [--encoders clip_b16,dinov2_b]
   python s34_cifar100_quadrants.py extract   [--encoders clip_b16,dinov2_b]   (E=10 aug views on train)
-  python s34_cifar100_quadrants.py pilot     [--encoders clip_b16,dinov2_b]   (seed 0 lr sweep 1e-4 vs 5e-4 + timing)
+  python s34_cifar100_quadrants.py pilot     [--encoders clip_b16,dinov2_b]   (seed 0 lr sweep 1e-4 vs 5e-4, val-only)
   python s34_cifar100_quadrants.py run       [--encoders clip_b16,dinov2_b] [--seeds 0,1,2] [--lr-clip 1e-4] [--lr-dino 1e-4]
   python s34_cifar100_quadrants.py analysis  [RESULTS_DIR]
-  python s34_cifar100_quadrants.py check     (CPU unit tests for both CLIP and DINOv2)
+  python s34_cifar100_quadrants.py check     (CPU unit tests for both CLIP and DINOv2 + resume checks)
 """
 
 import argparse
@@ -20,6 +20,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 import time
 
 import numpy as np
@@ -62,6 +63,54 @@ def _atomic_npz(path, **arrays):
     tmp = f"{path}.tmp{os.getpid()}.npz"
     np.savez_compressed(tmp, **arrays)
     os.replace(tmp, path)
+
+
+def _load_probs(path, expected_y_te):
+    if not os.path.exists(path):
+        return {}
+    d = dict(np.load(path))
+    if "y_te" in d:
+        y_saved = d.pop("y_te")
+        assert np.array_equal(y_saved, expected_y_te), f"y_te mismatch in {path}"
+    return d
+
+
+def _n_steps(n, bs):
+    return n // bs + (1 if n % bs >= 2 else 0)
+
+
+def _lr_tag(lr):
+    return f"{float(lr):g}"
+
+
+def _scaler_step(sc, opt, sched):
+    if sc.is_enabled():
+        old_scale = sc.get_scale()
+        sc.step(opt)
+        sc.update()
+        skipped = sc.get_scale() < old_scale
+    else:
+        sc.step(opt)
+        sc.update()
+        skipped = False
+    if not skipped:
+        sched.step()
+    return skipped
+
+
+def _merge_seed_summary(cell_dict, new_runs_by_seed, extra_meta=None):
+    from pe_common import summarize
+
+    by_seed = cell_dict.setdefault("by_seed", {})
+    for s, ev in new_runs_by_seed.items():
+        by_seed[str(int(s))] = {k: float(v) * 100.0 for k, v in ev.items()}
+    sorted_seeds = sorted(int(k) for k in by_seed)
+    runs_01 = [{k: v / 100.0 for k, v in by_seed[str(s)].items()} for s in sorted_seeds]
+    cell_dict.update(summarize(runs_01))
+    cell_dict["seeds"] = sorted_seeds
+    if extra_meta:
+        cell_dict.update(extra_meta)
+    return cell_dict
 
 
 def _amp():
@@ -218,10 +267,8 @@ def _step(model, xs, yb, opt, sched, sc):
             with _amp():
                 e = _embed(model, k, x[i : i + CHUNK], CHUNK)
             e.backward(gz[k][i : i + CHUNK])
-    sc.step(opt)
-    sc.update()
-    sched.step()
-    return float(loss.item())
+    skipped = _scaler_step(sc, opt, sched)
+    return float(loss.item()), skipped
 
 
 @torch.no_grad()
@@ -248,7 +295,7 @@ def _aug_path(enc):
 
 
 def run_oneupload(encoders, seeds=(0, 1, 2)):
-    from pe_common import DEV, evaluate_all, fmt, split_val, summarize, train_head
+    from pe_common import DEV, evaluate_all, fmt, predict_proba, split_val, train_head
     from pe_encoders import encoder, extract
 
     quads, y, ntr = load_quadrants()
@@ -266,12 +313,12 @@ def run_oneupload(encoders, seeds=(0, 1, 2)):
             del fn
             torch.cuda.empty_cache() if DEV.type == "cuda" else None
 
+    yt = torch.as_tensor(y, device=DEV)
+    te = np.arange(ntr, len(y))
     out_json = os.path.join(OUTD, "cifar100_comp.json")
     out_npz = out_json.replace(".json", "_probs.npz")
     res = json.load(open(out_json)) if os.path.exists(out_json) else {"encoders": {}}
-    probs = dict(np.load(out_npz)) if os.path.exists(out_npz) else {}
-    yt = torch.as_tensor(y, device=DEV)
-    te = np.arange(ntr, len(y))
+    probs = _load_probs(out_npz, y[te])
 
     for enc in encoders:
         eres = res["encoders"].setdefault(enc, {})
@@ -285,24 +332,35 @@ def run_oneupload(encoders, seeds=(0, 1, 2)):
             "oneupload|4q": ["q0", "q1", "q2", "q3"],
         }
         for cname, parts in cfgs.items():
-            if cname in eres and f"{enc}|{cname}_s{seeds[-1]}" in probs:
-                continue
+            cell = eres.setdefault(cname, {})
+            existing = cell.get("by_seed", {})
             X = torch.stack([F_map[p] for p in parts], 1)
-            runs = []
+            new_runs = {}
+            tr_n = None
             for s in seeds:
+                pk = f"{enc}|{cname}_s{s}"
+                if str(s) in existing and pk in probs:
+                    continue
                 tr, va = split_val(ntr, s, 0.1, y[:ntr])
+                tr_n = len(tr)
                 m = train_head(X[tr], yt[tr], X[va], yt[va], NCLS, arch="mlp2", seed=s)
-                ev = evaluate_all(m, X[te], yt[te])
-                runs.append(ev)
-                from pe_common import predict_proba
-
-                probs[f"{enc}|{cname}_s{s}"] = predict_proba(m, X[te]).cpu().numpy().astype(np.float16)
-            eres[cname] = summarize(runs)
-            eres[cname]["messages_seq"] = 1
-            eres[cname]["bytes_per_train_sample"] = float((len(parts) * F_map["q3"].shape[1] * 2) * (ntr / (0.9 * ntr)))
-            print(f"{enc:10s} {cname:20s} {fmt(eres[cname])}", flush=True)
-            _atomic_npz(out_npz, y_te=y[te], **probs)
-            _atomic_json(out_json, res)
+                new_runs[s] = evaluate_all(m, X[te], yt[te])
+                probs[pk] = predict_proba(m, X[te]).cpu().numpy().astype(np.float16)
+            if new_runs or "accs" not in cell:
+                if tr_n is None:
+                    tr0, _ = split_val(ntr, seeds[0], 0.1, y[:ntr])
+                    tr_n = len(tr0)
+                _merge_seed_summary(
+                    cell,
+                    new_runs,
+                    extra_meta={
+                        "messages_seq": 1,
+                        "bytes_per_train_sample": float((len(parts) * F_map["q3"].shape[1] * 2) * (ntr / tr_n)),
+                    },
+                )
+                print(f"{enc:10s} {cname:20s} {fmt(cell)}", flush=True)
+                _atomic_npz(out_npz, y_te=y[te], **probs)
+                _atomic_json(out_json, res)
 
 
 # ------------------------------------------------------------------ Stage 2: Extract E=10 augmented train views + frozen split
@@ -317,7 +375,9 @@ def extract_aug(encoders):
         if os.path.exists(ap):
             continue
         fn, dim = encoder(enc)
-        aug = np.zeros((E_VIEWS, ntr, 4, dim), np.float16)
+        tmp = f"{ap}.tmp{os.getpid()}.npy"
+        os.makedirs(os.path.dirname(ap), exist_ok=True)
+        aug = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float16, shape=(E_VIEWS, ntr, 4, dim))
         t0 = time.time()
         g = torch.Generator().manual_seed(0)
         for ep in range(E_VIEWS):
@@ -328,16 +388,19 @@ def extract_aug(encoders):
                     x = _aug_quad(_batch_quad([P], b, (224, 224))[0], g)
                     with torch.no_grad(), _amp():
                         z = fn(x).float()
-                    aug[ep, b, k] = z.cpu().numpy().astype(np.float16)
+                    z_np = z.cpu().numpy().astype(np.float16)
+                    assert np.isfinite(z_np).all(), (enc, ep, qn, i)
+                    aug[ep, b, k] = z_np
+            aug.flush()
             print(f"aug extract {enc} ep {ep + 1}/{E_VIEWS} ({time.time() - t0:.0f}s)", flush=True)
-        assert np.isfinite(aug.astype(np.float32)).all(), enc
-        _atomic_npy(ap, aug)
+        del aug
+        os.replace(tmp, ap)
         del fn
         torch.cuda.empty_cache() if DEV.type == "cuda" else None
 
 
 def run_frozen_split(encoders, seeds=(0, 1, 2)):
-    from pe_common import DEV, fmt, metrics_from_proba, seed_all, split_val, summarize
+    from pe_common import DEV, fmt, metrics_from_proba, seed_all, split_val
 
     _, y, ntr = load_quadrants()
     yt = torch.as_tensor(y, device=DEV)
@@ -345,7 +408,7 @@ def run_frozen_split(encoders, seeds=(0, 1, 2)):
     out_json = os.path.join(OUTD, "cifar100_comp.json")
     out_npz = out_json.replace(".json", "_probs.npz")
     res = json.load(open(out_json)) if os.path.exists(out_json) else {"encoders": {}}
-    probs = dict(np.load(out_npz)) if os.path.exists(out_npz) else {}
+    probs = _load_probs(out_npz, y[te])
 
     for enc in encoders:
         aug = np.load(_aug_path(enc), mmap_mode="r")
@@ -354,24 +417,30 @@ def run_frozen_split(encoders, seeds=(0, 1, 2)):
         d = clean_all.shape[-1]
         eres = res["encoders"].setdefault(enc, {})
         for cname, q_idx in (("frozen_split|1q", [3]), ("frozen_split|4q", [0, 1, 2, 3])):
-            if cname in eres and all(f"{enc}|{cname}_s{s}" in probs for s in seeds):
-                continue
+            cell = eres.setdefault(cname, {})
+            existing = cell.get("by_seed", {})
+            secs_by_seed = dict(cell.get("secs_by_seed", {}))
             K = len(q_idx)
-            runs, secs_list = [], []
+            new_runs = {}
+            tr_len, va_len = None, None
             for s in seeds:
+                pk = f"{enc}|{cname}_s{s}"
+                if str(s) in existing and pk in probs:
+                    continue
                 tr, va = split_val(ntr, s, 0.1, y[:ntr])
+                tr_len, va_len = len(tr), len(va)
                 seed_all(s)
                 top = nn.Sequential(nn.Linear(K * d, 1000), nn.BatchNorm1d(1000), nn.ReLU(), nn.Linear(1000, NCLS)).to(DEV)
                 opt = torch.optim.AdamW(top.parameters(), lr=LR_TOP, weight_decay=WD)
-                spe = int(np.ceil(len(tr) / BS))
+                spe = _n_steps(len(tr), BS)
                 sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=LR_TOP, total_steps=EPOCHS * spe, pct_start=0.15)
-                g = torch.Generator().manual_seed(s)
+                g_perm = torch.Generator().manual_seed(s)
                 X_va = torch.as_tensor(clean_all[va][:, q_idx], device=DEV).float().flatten(1)
                 X_te = torch.as_tensor(clean_all[te][:, q_idx], device=DEV).float().flatten(1)
                 best, best_state, t0 = float("inf"), None, time.time()
                 for ep in range(EPOCHS):
                     top.train()
-                    perm = tr[torch.randperm(len(tr), generator=g).numpy()]
+                    perm = tr[torch.randperm(len(tr), generator=g_perm).numpy()]
                     ep_arr = np.asarray(aug[ep % E_VIEWS][:, q_idx])
                     for i in range(0, len(perm), BS):
                         idx = perm[i : i + BS]
@@ -395,49 +464,62 @@ def run_frozen_split(encoders, seeds=(0, 1, 2)):
                 with torch.no_grad():
                     lt = [top(X_te[i : i + 1024]) for i in range(0, len(X_te), 1024)]
                     p = F.softmax(torch.cat(lt), 1).cpu().numpy()
-                runs.append(metrics_from_proba(y[te], p))
-                secs_list.append(time.time() - t0)
-                probs[f"{enc}|{cname}_s{s}"] = p.astype(np.float16)
-                print(f"{enc:10s} {cname:18s} s{s}: acc={runs[-1]['acc']*100:.2f} ({secs_list[-1]:.1f}s)", flush=True)
-            eres[cname] = summarize(runs)
-            eres[cname].update({
-                "secs_per_seed": secs_list,
-                "messages_seq": 1,
-                "bytes_per_train_sample": float((E_VIEWS * len(tr) + len(va)) * K * d * 2 / len(tr)),
-            })
-            _atomic_npz(out_npz, y_te=y[te], **probs)
-            _atomic_json(out_json, res)
+                ev = metrics_from_proba(y[te], p)
+                secs = time.time() - t0
+                new_runs[s] = ev
+                secs_by_seed[str(s)] = secs
+                probs[pk] = p.astype(np.float16)
+                print(f"{enc:10s} {cname:18s} s{s}: acc={ev['acc']*100:.2f} ({secs:.1f}s)", flush=True)
+            if new_runs or "accs" not in cell:
+                if tr_len is None:
+                    tr0, va0 = split_val(ntr, seeds[0], 0.1, y[:ntr])
+                    tr_len, va_len = len(tr0), len(va0)
+                _merge_seed_summary(
+                    cell,
+                    new_runs,
+                    extra_meta={
+                        "secs_by_seed": secs_by_seed,
+                        "messages_seq": 1,
+                        "bytes_per_train_sample": float((E_VIEWS * tr_len + va_len) * K * d * 2 / tr_len),
+                    },
+                )
+                cell["secs_per_seed"] = [secs_by_seed.get(str(s), 0.0) for s in cell["seeds"]]
+                _atomic_npz(out_npz, y_te=y[te], **probs)
+                _atomic_json(out_json, res)
 
 
 # ------------------------------------------------------------------ Stage 3: LoRA split learning (pilot & full)
-def _run_lora_one(enc, parties, y, tr, va, te, lr_lora, seed, epochs=EPOCHS):
+def _run_lora_one(enc, parties, y, tr, va, te, lr_lora, seed, epochs=EPOCHS, score_test=True):
     from pe_common import DEV, metrics_from_proba, seed_all
 
     K = len(parties)
     seed_all(seed)
     torch.cuda.reset_peak_memory_stats() if DEV.type == "cuda" else None
     model = build(enc, K, NCLS).to(DEV)
-    spe = int(np.ceil(len(tr) / BS))
+    spe = _n_steps(len(tr), BS)
     lora_p = [p for p in model.bottoms.parameters() if p.requires_grad]
     groups = [{"params": lora_p, "lr": lr_lora}, {"params": list(model.top.parameters()), "lr": LR_TOP}]
     opt = torch.optim.AdamW(groups, weight_decay=WD)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=[g["lr"] for g in groups], total_steps=epochs * spe, pct_start=0.15)
     sc = _scaler()
     yt = torch.as_tensor(y, device=DEV)
-    g = torch.Generator().manual_seed(seed)
+    g_perm = torch.Generator().manual_seed(seed)
+    g_aug = torch.Generator().manual_seed(seed + 10000)
 
     keep = {n for n, p in model.named_parameters() if p.requires_grad}
-    best, best_state, log, t0 = float("inf"), None, [], time.time()
+    best, best_val_acc, best_state, log, t0 = float("inf"), 0.0, None, [], time.time()
+    skipped_steps = 0
     for ep in range(epochs):
         model.train()
-        perm = tr[torch.randperm(len(tr), generator=g).numpy()]
+        perm = tr[torch.randperm(len(tr), generator=g_perm).numpy()]
         tot, n = 0.0, 0
         for i in range(0, len(perm), BS):
             idx = perm[i : i + BS]
             if len(idx) < 2:
                 continue
-            xs = [_aug_quad(x, g) for x in _batch_quad(parties, idx, (224, 224))]
-            loss = _step(model, xs, yt[idx], opt, sched, sc)
+            xs = [_aug_quad(x, g_aug) for x in _batch_quad(parties, idx, (224, 224))]
+            loss, skipped = _step(model, xs, yt[idx], opt, sched, sc)
+            skipped_steps += int(skipped)
             tot += loss * len(idx)
             n += len(idx)
         lv = _predict_lora(model, parties, va)
@@ -446,6 +528,7 @@ def _run_lora_one(enc, parties, y, tr, va, te, lr_lora, seed, epochs=EPOCHS):
         rec = {"epoch": ep + 1, "train_loss": tot / max(1, n), "val_loss": vl, "val_acc": va_acc, "secs": time.time() - t0}
         if vl < best:
             best = vl
+            best_val_acc = va_acc
             best_state = {k: v.detach().clone() for k, v in model.state_dict().items() if k in keep or "running" in k or "num_batches" in k}
             rec["best"] = True
         log.append(rec)
@@ -453,7 +536,7 @@ def _run_lora_one(enc, parties, y, tr, va, te, lr_lora, seed, epochs=EPOCHS):
 
     model.load_state_dict(best_state, strict=False)
     p = F.softmax(_predict_lora(model, parties, te), 1).cpu().numpy()
-    m = metrics_from_proba(y[te], p)
+    m = metrics_from_proba(y[te], p) if score_test else None
     d = K * model.bottoms.dim
     msgs = 2 * epochs * spe + epochs
     b_tr = (2 * epochs * len(tr) + epochs * len(va)) * d * 2
@@ -463,13 +546,16 @@ def _run_lora_one(enc, parties, y, tr, va, te, lr_lora, seed, epochs=EPOCHS):
         "epochs": epochs,
         "secs": time.time() - t0,
         "peak_mem_gb": torch.cuda.max_memory_allocated() / 1e9 if DEV.type == "cuda" else 0.0,
+        "skipped_steps": int(skipped_steps),
         "messages_seq": int(msgs),
         "bytes_per_train_sample": float(b_tr / len(tr)),
         "bytes_test_inference": int(len(te) * d * 2),
         "log": log,
         "best_val_loss": float(best),
-        "metrics": {k: float(v) * 100 for k, v in m.items()},
+        "best_val_acc": float(best_val_acc),
     }
+    if m is not None:
+        info["metrics"] = {k: float(v) * 100 for k, v in m.items()}
     del model, opt
     torch.cuda.empty_cache() if DEV.type == "cuda" else None
     return m, p, info
@@ -484,40 +570,47 @@ def run_pilot(encoders):
     out_json = os.path.join(OUTD, "cifar100_pilot.json")
     res = json.load(open(out_json)) if os.path.exists(out_json) else {"runs": {}}
 
-    # Save seed-0 runs into cifar100_comp_seeds_cache so matching LR seeds are never wasted!
+    # Cache seed-0 probabilities + run metadata so run_lora_full reuses matching LR without re-running seed 0.
+    # Strictly val-only reporting: pilot never computes, logs, or saves test metrics.
     cache_json = os.path.join(OUTD, "cifar100_comp_lora_seeds.json")
     cache_npz = cache_json.replace(".json", "_probs.npz")
     scache = json.load(open(cache_json)) if os.path.exists(cache_json) else {}
-    sprobs = dict(np.load(cache_npz)) if os.path.exists(cache_npz) else {}
+    sprobs = _load_probs(cache_npz, y[te])
 
     for enc in encoders:
         for cname, q_keys in (("1q", ["q3"]), ("4q", ["q0", "q1", "q2", "q3"])):
             parties = [quads[q] for q in q_keys]
             for lr_l in (1e-4, 5e-4):
-                rkey = f"{enc}|{cname}|lr{lr_l:.0e}|s0".replace("e-0", "e-")
-                if rkey in res["runs"]:
+                rkey = f"{enc}|{cname}|lr{_lr_tag(lr_l)}|s0"
+                if rkey in res["runs"] and rkey in sprobs:
                     continue
-                m, p, info = _run_lora_one(enc, parties, y, tr, va, te, lr_lora=lr_l, seed=0, epochs=EPOCHS)
+                _, p, info = _run_lora_one(enc, parties, y, tr, va, te, lr_lora=lr_l, seed=0, epochs=EPOCHS, score_test=False)
                 res["runs"][rkey] = info
                 scache[rkey] = info
                 sprobs[rkey] = p.astype(np.float16)
                 _atomic_npz(cache_npz, y_te=y[te], **sprobs)
                 _atomic_json(cache_json, scache)
                 _atomic_json(out_json, res)
-    # Pick best lr_lora per encoder on 4q validation loss
+    # Pick best lr_lora per encoder strictly on 4q validation loss
     sel = {}
     for enc in encoders:
         cands = {k: v for k, v in res["runs"].items() if k.startswith(f"{enc}|4q|")}
         if cands:
             best_k = min(cands, key=lambda k: cands[k]["best_val_loss"])
-            sel[enc] = {"lr_lora": cands[best_k]["lr_lora"], "best_val_loss": cands[best_k]["best_val_loss"], "acc": cands[best_k]["metrics"]["acc"]}
+            sel[enc] = {
+                "lr_lora": cands[best_k]["lr_lora"],
+                "best_val_loss": cands[best_k]["best_val_loss"],
+                "best_val_acc": cands[best_k]["best_val_acc"],
+                "secs": cands[best_k]["secs"],
+                "peak_mem_gb": cands[best_k]["peak_mem_gb"],
+            }
     res["selected"] = sel
     _atomic_json(out_json, res)
-    print("CIFAR100 PILOT SELECTED:", sel, flush=True)
+    print("CIFAR100 PILOT SELECTED (val-only):", sel, flush=True)
 
 
 def run_lora_full(encoders, seeds=(0, 1, 2), lr_map=None):
-    from pe_common import fmt, summarize
+    from pe_common import fmt, metrics_from_proba
     from s14_classic import split_val
 
     quads, y, ntr = load_quadrants()
@@ -529,46 +622,67 @@ def run_lora_full(encoders, seeds=(0, 1, 2), lr_map=None):
     cache_json = os.path.join(OUTD, "cifar100_comp_lora_seeds.json")
     cache_npz = cache_json.replace(".json", "_probs.npz")
     scache = json.load(open(cache_json)) if os.path.exists(cache_json) else {}
-    sprobs = dict(np.load(cache_npz)) if os.path.exists(cache_npz) else {}
+    sprobs = _load_probs(cache_npz, y[te])
 
     out_json = os.path.join(OUTD, "cifar100_comp.json")
     out_npz = out_json.replace(".json", "_probs.npz")
     res = json.load(open(out_json)) if os.path.exists(out_json) else {"encoders": {}}
-    probs = dict(np.load(out_npz)) if os.path.exists(out_npz) else {}
+    probs = _load_probs(out_npz, y[te])
 
     for enc in encoders:
         lr_l = lr_map.get(enc) or pilot_sel.get(enc, {}).get("lr_lora") or 1e-4
         eres = res["encoders"].setdefault(enc, {})
         for cname, q_keys in (("lora_split|1q", ["q3"]), ("lora_split|4q", ["q0", "q1", "q2", "q3"])):
+            if eres.get(cname, {}).get("lr_lora") not in (None, lr_l):
+                eres[cname] = {}
+            cell = eres.setdefault(cname, {})
+            existing = cell.get("by_seed", {})
+            secs_by_seed = dict(cell.get("secs_by_seed", {}))
             parties = [quads[q] for q in q_keys]
             short = cname.split("|")[1]
-            runs, infos = [], []
+            new_runs = {}
+            meta_info = None
             for s in seeds:
-                rkey = f"{enc}|{short}|lr{lr_l:.0e}|s{s}".replace("e-0", "e-")
+                pk = f"{enc}|{cname}_s{s}"
+                if str(s) in existing and pk in probs:
+                    continue
+                rkey = f"{enc}|{short}|lr{_lr_tag(lr_l)}|s{s}"
                 if rkey in scache and rkey in sprobs:
                     info = scache[rkey]
                     p = sprobs[rkey].astype(np.float32)
-                    m = {k: v / 100.0 for k, v in info["metrics"].items()}
+                    m = metrics_from_proba(y[te], p)
+                    info["metrics"] = {k: float(v) * 100 for k, v in m.items()}
+                    scache[rkey] = info
+                    _atomic_json(cache_json, scache)
                 else:
                     tr, va = split_val(ntr, s, 0.1, y[:ntr])
-                    m, p, info = _run_lora_one(enc, parties, y, tr, va, te, lr_lora=lr_l, seed=s, epochs=EPOCHS)
+                    m, p, info = _run_lora_one(enc, parties, y, tr, va, te, lr_lora=lr_l, seed=s, epochs=EPOCHS, score_test=True)
                     scache[rkey] = info
                     sprobs[rkey] = p.astype(np.float16)
                     _atomic_npz(cache_npz, y_te=y[te], **sprobs)
                     _atomic_json(cache_json, scache)
-                runs.append(m)
-                infos.append(info)
-                probs[f"{enc}|{cname}_s{s}"] = p.astype(np.float16)
-            eres[cname] = summarize(runs)
-            eres[cname].update({
-                "lr_lora": lr_l,
-                "secs_per_seed": [i["secs"] for i in infos],
-                "messages_seq": infos[0]["messages_seq"],
-                "bytes_per_train_sample": float(np.mean([i["bytes_per_train_sample"] for i in infos])),
-            })
-            print(f"{enc:10s} {cname:18s} {fmt(eres[cname])}", flush=True)
-            _atomic_npz(out_npz, y_te=y[te], **probs)
-            _atomic_json(out_json, res)
+                new_runs[s] = m
+                secs_by_seed[str(s)] = info["secs"]
+                meta_info = info
+                probs[pk] = p.astype(np.float16)
+            if new_runs or "accs" not in cell:
+                if meta_info is None:
+                    rkey0 = f"{enc}|{short}|lr{_lr_tag(lr_l)}|s{seeds[0]}"
+                    meta_info = scache.get(rkey0, cell)
+                _merge_seed_summary(
+                    cell,
+                    new_runs,
+                    extra_meta={
+                        "lr_lora": lr_l,
+                        "secs_by_seed": secs_by_seed,
+                        "messages_seq": meta_info.get("messages_seq", cell.get("messages_seq")),
+                        "bytes_per_train_sample": meta_info.get("bytes_per_train_sample", cell.get("bytes_per_train_sample")),
+                    },
+                )
+                cell["secs_per_seed"] = [secs_by_seed.get(str(s), 0.0) for s in cell["seeds"]]
+                print(f"{enc:10s} {cname:18s} {fmt(cell)}", flush=True)
+                _atomic_npz(out_npz, y_te=y[te], **probs)
+                _atomic_json(out_json, res)
 
 
 # ------------------------------------------------------------------ analysis (CPU)
@@ -581,33 +695,40 @@ def analysis(rdir):
     for enc, ed in d.get("encoders", {}).items():
         eout = {"cells": ed, "contrasts": {}}
         needed = ("frozen_split|1q", "frozen_split|4q", "lora_split|1q", "lora_split|4q")
-        if all(k in ed and "accs" in ed[k] for k in needed):
-            f1 = np.array(ed["frozen_split|1q"]["accs"])
-            f4 = np.array(ed["frozen_split|4q"]["accs"])
-            l1 = np.array(ed["lora_split|1q"]["accs"])
-            l4 = np.array(ed["lora_split|4q"]["accs"])
-            comp_fz = f4 - f1
-            comp_lo = l4 - l1
-            adapt_1 = l1 - f1
-            adapt_4 = l4 - f4
-            inter = (l4 - f4) - (l1 - f1)
+        if all(k in ed and ed[k].get("by_seed") for k in needed):
+            common = sorted(set.intersection(*(set(ed[k]["by_seed"]) for k in needed)), key=int)
+            if common:
+                f1 = np.array([ed["frozen_split|1q"]["by_seed"][s]["acc"] for s in common])
+                f4 = np.array([ed["frozen_split|4q"]["by_seed"][s]["acc"] for s in common])
+                l1 = np.array([ed["lora_split|1q"]["by_seed"][s]["acc"] for s in common])
+                l4 = np.array([ed["lora_split|4q"]["by_seed"][s]["acc"] for s in common])
+                comp_fz = f4 - f1
+                comp_lo = l4 - l1
+                adapt_1 = l1 - f1
+                adapt_4 = l4 - f4
+                inter = (l4 - f4) - (l1 - f1)
 
-            def stat(a):
-                return {"mean": float(a.mean()), "std": float(a.std(ddof=1)) if len(a) > 1 else 0.0, "per_seed": [round(float(x), 3) for x in a]}
+                def stat(a):
+                    return {"mean": float(a.mean()), "std": float(a.std(ddof=1)) if len(a) > 1 else 0.0, "per_seed": [round(float(x), 3) for x in a]}
 
-            eout["contrasts"] = {
-                "comp_gain_frozen": stat(comp_fz),
-                "comp_gain_lora": stat(comp_lo),
-                "adapt_gain_1q": stat(adapt_1),
-                "adapt_gain_4q": stat(adapt_4),
-                "interaction_delta": stat(inter),
-            }
-            if "oneupload|1q" in ed and "oneupload|4q" in ed:
-                u1 = np.array(ed["oneupload|1q"]["accs"])
-                u4 = np.array(ed["oneupload|4q"]["accs"])
-                eout["contrasts"]["comp_gain_oneupload"] = stat(u4 - u1)
-                eout["contrasts"]["recipe_shift_1q"] = stat(f1 - u1)
-                eout["contrasts"]["recipe_shift_4q"] = stat(f4 - u4)
+                eout["contrasts"] = {
+                    "seeds": [int(s) for s in common],
+                    "comp_gain_frozen": stat(comp_fz),
+                    "comp_gain_lora": stat(comp_lo),
+                    "adapt_gain_1q": stat(adapt_1),
+                    "adapt_gain_4q": stat(adapt_4),
+                    "interaction_delta": stat(inter),
+                }
+                if "oneupload|1q" in ed and "oneupload|4q" in ed and ed["oneupload|1q"].get("by_seed") and ed["oneupload|4q"].get("by_seed"):
+                    common_u = sorted(set(common) & set(ed["oneupload|1q"]["by_seed"]) & set(ed["oneupload|4q"]["by_seed"]), key=int)
+                    if common_u:
+                        u1 = np.array([ed["oneupload|1q"]["by_seed"][s]["acc"] for s in common_u])
+                        u4 = np.array([ed["oneupload|4q"]["by_seed"][s]["acc"] for s in common_u])
+                        f1_u = np.array([ed["frozen_split|1q"]["by_seed"][s]["acc"] for s in common_u])
+                        f4_u = np.array([ed["frozen_split|4q"]["by_seed"][s]["acc"] for s in common_u])
+                        eout["contrasts"]["comp_gain_oneupload"] = stat(u4 - u1)
+                        eout["contrasts"]["recipe_shift_1q"] = stat(f1_u - u1)
+                        eout["contrasts"]["recipe_shift_4q"] = stat(f4_u - u4)
         out["encoders"][enc] = eout
     _atomic_json(os.path.join(rdir, "cifar100_comp_analysis.json"), out)
     print("wrote cifar100_comp_analysis.json", {e: list(v["contrasts"]) for e, v in out["encoders"].items()}, flush=True)
@@ -615,7 +736,7 @@ def analysis(rdir):
 
 # ------------------------------------------------------------------ check (CPU)
 def check():
-    """Verify exact gradient equivalence between chunked shared-tower step and plain backprop on BOTH CLIP and DINOv2."""
+    """Verify chunked shared-tower gradient equivalence + NPZ resume + partial-seed merge + analysis alignment."""
     from transformers import CLIPVisionConfig, Dinov2Config
 
     global CHUNK, CHUNK_NG
@@ -636,6 +757,9 @@ def check():
         yb = torch.randint(0, 5, (6,))
 
         class NoScale:
+            def is_enabled(self):
+                return False
+
             def scale(self, x):
                 return x
 
@@ -672,6 +796,37 @@ def check():
         assert lora_max > 1e-6, (enc_name, lora_max)
         print(f"{enc_name:10s} chunked vs plain max rel={worst_rel:.2e} max abs={worst_abs:.2e}")
         assert worst_rel < 1e-9, (enc_name, worst_rel)
+
+    # LR formatting & _n_steps check
+    assert _lr_tag(1e-4) != _lr_tag(1.5e-4)
+    assert _n_steps(65, 64) == 1 and _n_steps(66, 64) == 2
+
+    # Temp-dir test: NPZ y_te round-trip, partial-seed merge, and seed-aligned interaction delta
+    with tempfile.TemporaryDirectory() as td:
+        pz = os.path.join(td, "test_probs.npz")
+        y_te = np.array([0, 1, 2, 1])
+        probs = {"a": np.zeros((4, 3), np.float16)}
+        _atomic_npz(pz, y_te=y_te, **probs)
+        probs2 = _load_probs(pz, y_te)
+        assert "y_te" not in probs2 and "a" in probs2
+        probs2["b"] = np.ones((4, 3), np.float16)
+        _atomic_npz(pz, y_te=y_te, **probs2)
+        probs3 = _load_probs(pz, y_te)
+        assert set(probs3) == {"a", "b"}
+
+        c_f1, c_f4, c_l1, c_l4 = {}, {}, {}, {}
+        _merge_seed_summary(c_f1, {0: {"acc": 0.40}, 2: {"acc": 0.44}})
+        _merge_seed_summary(c_f1, {1: {"acc": 0.42}})
+        _merge_seed_summary(c_f4, {0: {"acc": 0.60}, 1: {"acc": 0.64}, 2: {"acc": 0.68}})
+        _merge_seed_summary(c_l1, {0: {"acc": 0.45}, 2: {"acc": 0.49}})  # deliberately omits seed 1
+        _merge_seed_summary(c_l4, {0: {"acc": 0.70}, 1: {"acc": 0.99}, 2: {"acc": 0.78}})
+        comp = {"encoders": {"clip_b16": {"frozen_split|1q": c_f1, "frozen_split|4q": c_f4, "lora_split|1q": c_l1, "lora_split|4q": c_l4}}}
+        _atomic_json(os.path.join(td, "cifar100_comp.json"), comp)
+        analysis(td)
+        an = json.load(open(os.path.join(td, "cifar100_comp_analysis.json")))
+        ct = an["encoders"]["clip_b16"]["contrasts"]
+        assert ct["seeds"] == [0, 2], ct
+        assert abs(ct["interaction_delta"]["mean"] - 5.0) < 1e-9, ct
     print("s34 check ok")
 
 

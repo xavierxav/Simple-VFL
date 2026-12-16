@@ -6,9 +6,10 @@ Compares standard SplitNN (Q=1, fp16) against:
   - FedPBCD (Liu et al., 2022, Alg. 2, Eq. 15): private labels, Q local steps on the same mini-batch (and same
     augmentations) using stale server embedding-gradients g_k^(0) while recomputing the local Jacobian at current
     parameters, with proximal penalty (mu/2) ||theta - theta^(0)||^2 and BatchNorm running stats updated once per round.
-  - C-VFL (Castiglia et al., 2022, Alg. 1): faithful shared-label reproduction on frozen features (every party holds a
-    local top copy and uses its own uncompressed current embedding + compressed cached embeddings of the other parties,
-    synchronising every Q steps; explicitly flagged as shared-label).
+  - C-VFL (Castiglia et al., 2022, Alg. 1): faithful shared-label reproduction on frozen features — every Q steps the
+    server updates top parameters theta_0 on fixed compressed embeddings h_hat, while each party k updates ONLY its
+    own bottom theta_k using a frozen round-start snapshot theta_0^(r) with its own uncompressed h_k and others' h_hat.
+    Broadcasts server top weights (+ BN buffers) once per round; reports both activation-only and total-with-broadcast bytes.
   - Compressed SplitNN (csplit): private-label SplitNN / FedPBCD with STE-compressed activations (4-bit uniform or
     Top-10% magnitude) and optional 4-bit quantised downward gradients.
 
@@ -16,13 +17,14 @@ Compares standard SplitNN (Q=1, fp16) against:
   python s31_comm_vfl.py frozen-ws   [--folds 0,1,2,3,4]
   python s31_comm_vfl.py frozen-milk [--encoders dinov2_g,dinov2_b] [--folds 0,1,2,3,4]
   python s31_comm_vfl.py lora-milk-pilot
-  python s31_comm_vfl.py lora-milk   [--folds 0,1,2,3,4] [--mu 0.01] [--lr-lora 1e-4]
+  python s31_comm_vfl.py lora-milk   [--folds 0,1,2,3,4] [--mu 0.01] [--lr-lora 5e-4]
   python s31_comm_vfl.py analysis    [RESULTS_DIR]
   python s31_comm_vfl.py check       (CPU unit tests)
 """
 
 import argparse
 import copy
+import hashlib
 import json
 import os
 import sys
@@ -54,30 +56,51 @@ def _atomic_npz(path, **arrays):
     os.replace(tmp, path)
 
 
+def _run_id(payload):
+    return hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def _scaler_step(sc, opt, sched):
+    if sc.is_enabled():
+        old_scale = sc.get_scale()
+        sc.step(opt)
+        sc.update()
+        skipped = sc.get_scale() < old_scale
+    else:
+        sc.step(opt)
+        sc.update()
+        skipped = False
+    if not skipped:
+        sched.step()
+    return skipped
+
+
 # ------------------------------------------------------------------ compression + byte accounting
+def quant4_val(x):
+    """Per-sample uniform 4-bit quantisation with fp32 min/max bounds (avoids fp16 underflow on tiny gradients)."""
+    xf = x if x.dtype == torch.float64 else x.float()
+    lo = xf.amin(dim=-1, keepdim=True)
+    hi = xf.amax(dim=-1, keepdim=True)
+    span = hi - lo
+    step = span.clamp_min(1e-12) / 15.0
+    xq = torch.where(span > 1e-12, lo + torch.round((xf - lo) / step).clamp(0.0, 15.0) * step, lo)
+    return xq.to(x.dtype)
+
+
 def quant4_ste(x):
     """Per-sample uniform 4-bit quantisation with Straight-Through Estimator."""
-    lo = x.amin(dim=-1, keepdim=True)
-    hi = x.amax(dim=-1, keepdim=True)
-    step = (hi - lo).clamp_min(1e-6) / 15.0
-    xq = lo + torch.round((x - lo) / step).clamp(0.0, 15.0) * step
+    xq = quant4_val(x)
     return x + (xq - x).detach()
 
 
-def quant4_val(x):
-    """Per-sample uniform 4-bit quantisation (no STE, e.g. downward gradients or cached embeddings)."""
-    lo = x.amin(dim=-1, keepdim=True)
-    hi = x.amax(dim=-1, keepdim=True)
-    step = (hi - lo).clamp_min(1e-6) / 15.0
-    return lo + torch.round((x - lo) / step).clamp(0.0, 15.0) * step
-
-
 def topk10_ste(x):
-    """Per-sample Top-10% magnitude sparsification with Straight-Through Estimator."""
+    """Per-sample Top-10% magnitude sparsification (fp16 transmitted values) with Straight-Through Estimator."""
     k = max(1, round(0.10 * x.shape[-1]))
     idx = torch.topk(x.abs(), k, dim=-1).indices
     mask = torch.zeros_like(x).scatter_(-1, idx, 1.0)
     xk = x * mask
+    if x.dtype != torch.float64:
+        xk = xk.half().float()
     return x + (xk - x).detach()
 
 
@@ -104,7 +127,7 @@ def comp_bytes_per_vec(kind, dim):
     if kind == "fp16":
         return 2 * dim
     if kind == "q4":
-        return 4 + (dim + 1) // 2  # fp16 lo + hi (4 B) + 4-bit packed coordinates
+        return 8 + (dim + 1) // 2  # fp32 lo + hi (8 B) + 4-bit packed coordinates
     if kind == "top10":
         k = max(1, round(0.10 * dim))
         return k * (2 + 2)  # fp16 values + uint16 indices
@@ -214,6 +237,7 @@ def run_frozen_protocol(
     budget="fixed_steps",
     round_fp16=True,
     clip_grad=1.0,
+    eval_test=True,
 ):
     """Run one frozen-feature protocol on [N, K, d_enc] tensor X already on DEV.
     mode: 'central' | 'split' (covers SplitNN Q=1, FedPBCD Q>1, Compressed SplitNN) | 'cvfl' (shared labels).
@@ -224,6 +248,7 @@ def run_frozen_protocol(
     K, d_enc = X.shape[1], X.shape[2]
     bottoms = nn.ModuleList([FrozenBottom(d_enc, d_b).to(DEV) for _ in range(K)])
     top = FrozenTop(K, d_b, n_cls).to(DEV)
+    n_top_floats = sum(p.numel() for p in top.parameters()) + sum(buf.numel() for buf in top.buffers() if buf.is_floating_point())
     yt = torch.as_tensor(y, device=DEV)
     w = None if class_weight is None else torch.tensor(class_weight, dtype=torch.float32, device=DEV)
     spe = _n_steps(len(tr), bs)
@@ -350,60 +375,55 @@ def run_frozen_protocol(
                     top.train()
 
     elif mode == "cvfl":
-        # Faithful Castiglia et al. (2022) Alg. 1 (shared labels): each party keeps a local top copy,
-        # exchanges compressed embeddings every Q steps, uses its own uncompressed h_k + others' compressed h_j.
-        local_tops = nn.ModuleList([copy.deepcopy(top) for _ in range(K)])
+        # Faithful Castiglia et al. (2022) Alg. 1 (shared labels): server updates top theta_0 for Q steps
+        # on fixed compressed embeddings h_hat; each party k updates ONLY its bottom theta_k for Q steps
+        # using frozen round-start server top theta_0^(r), uncompressed h_k, and cached compressed h_hat_{j!=k}.
         opt_p = [torch.optim.AdamW(b.parameters(), lr=lr, weight_decay=wd) for b in bottoms]
-        opt_lt = [torch.optim.AdamW(lt.parameters(), lr=lr, weight_decay=wd) for lt in local_tops]
+        opt_t = torch.optim.AdamW(top.parameters(), lr=lr, weight_decay=wd)
         sch_p = [torch.optim.lr_scheduler.OneCycleLR(o, max_lr=lr, total_steps=T, pct_start=0.15) for o in opt_p]
-        sch_lt = [torch.optim.lr_scheduler.OneCycleLR(o, max_lr=lr, total_steps=T, pct_start=0.15) for o in opt_lt]
+        sch_t = torch.optim.lr_scheduler.OneCycleLR(opt_t, max_lr=lr, total_steps=T, pct_start=0.15)
         up_per_vec = comp_bytes_per_vec(comp_up, d_b)
-        n_top_params = sum(p.numel() for p in top.parameters())
         step_idx = 0
         for idx in _batch_stream(tr, bs, g, n_rounds):
             q_steps = min(Q, T - step_idx)
-            for b, lt in zip(bottoms, local_tops):
+            for b in bottoms:
                 b.train()
-                lt.train()
+            top.train()
             with torch.no_grad():
                 h_hat = [compress_ste(b(X[idx, k]), comp_up, round_fp16=round_fp16).detach() for k, b in enumerate(bottoms)]
-            # Sync local tops from current global top (and restore optimizer state/params smoothly)
-            srv_sd = top.state_dict()
-            for lt in local_tops:
-                lt.load_state_dict(srv_sd)
+            top_snap = copy.deepcopy(top)
+            top_snap.train()
+            for p_snap in top_snap.parameters():
+                p_snap.requires_grad_(False)
 
-            msgs_seq += 2  # upload compressed embeddings + broadcast compressed embeddings & top weights
+            msgs_seq += 2  # upload compressed embeddings + broadcast compressed embeddings & server top
             b_up_tr += len(idx) * K * up_per_vec
             b_dn_tr += len(idx) * K * (K - 1) * up_per_vec  # compressed embeddings of other parties received
-            b_sync_model += 2 * K * n_top_params * 2  # model up+down per round in star topology
+            b_sync_model += K * n_top_floats * 2  # one-way server top (+ BN buffers) broadcast to K parties
 
             for q in range(q_steps):
-                for k, (b, lt) in enumerate(zip(bottoms, local_tops)):
-                    with _BNMomentumGuard(lt, freeze=(q > 0)):
+                with _BNMomentumGuard(top, freeze=(q > 0)):
+                    loss_t = F.cross_entropy(top(torch.cat(h_hat, 1)), yt[idx], weight=w)
+                    opt_t.zero_grad(set_to_none=True)
+                    loss_t.backward()
+                    if clip_grad:
+                        torch.nn.utils.clip_grad_norm_(top.parameters(), clip_grad)
+                    opt_t.step()
+                    sch_t.step()
+
+                for k, b in enumerate(bottoms):
+                    with _BNMomentumGuard(top_snap, freeze=True):
                         hk = b(X[idx, k])
                         parts = [hk if j == k else h_hat[j] for j in range(K)]
-                        loss_k = F.cross_entropy(lt(torch.cat(parts, 1)), yt[idx], weight=w)
+                        loss_k = F.cross_entropy(top_snap(torch.cat(parts, 1)), yt[idx], weight=w)
                         opt_p[k].zero_grad(set_to_none=True)
-                        opt_lt[k].zero_grad(set_to_none=True)
                         loss_k.backward()
                         if clip_grad:
                             torch.nn.utils.clip_grad_norm_(b.parameters(), clip_grad)
-                            torch.nn.utils.clip_grad_norm_(lt.parameters(), clip_grad)
                         opt_p[k].step()
-                        opt_lt[k].step()
                         sch_p[k].step()
-                        sch_lt[k].step()
+
                 step_idx += 1
-                # Average local tops to server top at end of round or checkpoint
-                if q == q_steps - 1 or step_idx % val_eval_every == 0 or step_idx == T:
-                    with torch.no_grad():
-                        for name, p_srv in top.named_parameters():
-                            p_srv.copy_(sum(lt.state_dict()[name] for lt in local_tops) / K)
-                        for name, b_srv in top.named_buffers():
-                            if b_srv.is_floating_point():
-                                b_srv.copy_(sum(lt.state_dict()[name] for lt in local_tops) / K)
-                            else:
-                                b_srv.copy_(local_tops[0].state_dict()[name])
                 if step_idx % val_eval_every == 0 or step_idx == T:
                     lv = _eval_frozen(bottoms, top, X, va, comp_up, round_fp16=round_fp16)
                     vl = F.cross_entropy(lv, yt[va]).item()
@@ -413,20 +433,25 @@ def run_frozen_protocol(
                         best = vl
                         best_b_state = copy.deepcopy(bottoms.state_dict())
                         best_t_state = copy.deepcopy(top.state_dict())
-                    for b, lt in zip(bottoms, local_tops):
+                    for b in bottoms:
                         b.train()
-                        lt.train()
                     top.train()
+                    top_snap.train()
     else:
         raise ValueError(mode)
 
     bottoms.load_state_dict(best_b_state)
     top.load_state_dict(best_t_state)
     test_comp = "fp16" if mode == "central" else comp_up
-    p = F.softmax(_eval_frozen(bottoms, top, X, te, test_comp, round_fp16=round_fp16), 1).cpu().numpy()
-    m = {k: float(v) * 100 for k, v in metrics_from_proba(y[te], p).items()}
-    test_vec = 2 * d_enc if mode == "central" else comp_bytes_per_vec(comp_up, d_b)
-    b_test = len(te) * K * test_vec
+    pv = F.softmax(_eval_frozen(bottoms, top, X, va, test_comp, round_fp16=round_fp16), 1).cpu().numpy()
+    vm = {k: float(v) * 100 for k, v in metrics_from_proba(y[va], pv).items()}
+    if eval_test:
+        p = F.softmax(_eval_frozen(bottoms, top, X, te, test_comp, round_fp16=round_fp16), 1).cpu().numpy()
+        m = {k: float(v) * 100 for k, v in metrics_from_proba(y[te], p).items()}
+        test_vec = 2 * d_enc if mode == "central" else comp_bytes_per_vec(comp_up, d_b)
+        b_test = len(te) * K * test_vec
+    else:
+        p, m, b_test = None, None, 0
     info = {
         "mode": mode,
         "Q": Q,
@@ -437,6 +462,7 @@ def run_frozen_protocol(
         "shared_labels": (mode == "cvfl"),
         "steps_total": int(T),
         "rounds_total": int(n_rounds) if mode != "central" else 1,
+        "n_top_floats": int(n_top_floats),
         "messages_seq": int(msgs_seq),
         "bytes_train_up": int(b_up_tr),
         "bytes_train_down": int(b_dn_tr),
@@ -445,9 +471,12 @@ def run_frozen_protocol(
         "bytes_act_per_train_sample": float((b_up_tr + b_dn_tr + b_up_va) / len(tr)),
         "bytes_total_with_sync_per_train_sample": float((b_up_tr + b_dn_tr + b_up_va + b_sync_model) / len(tr)),
         "bytes_test_inference": int(b_test),
+        "best_val_loss": float(best),
+        "val_metrics": vm,
         "secs": time.time() - t0,
-        "metrics": m,
     }
+    if m is not None:
+        info["metrics"] = m
     return m, p, info
 
 
@@ -472,8 +501,9 @@ def _frozen_methods_grid():
 
 
 def run_frozen_bench(bench_name, fold_ids):
-    from pe_common import DEV, metrics_from_proba, summarize
+    from pe_common import DEV, metrics_from_proba, split_val, summarize
 
+    milk_groups = None
     if bench_name == "vb":
         from s26_vb_sitefolds import CACHE, all_labels, group_val, load_folds
 
@@ -482,11 +512,18 @@ def run_frozen_bench(bench_name, fold_ids):
         n_cls, d_b = 4, 64
         arr = [np.load(f"{CACHE}/f7_clip_l14_224_{s}.npy") for s in ("train", "test")]
         X_raw = np.concatenate(arr, 0).astype(np.float32)
+        folds_hash = hashlib.sha1(fold.tobytes() + group.tobytes()).hexdigest()[:12]
 
         def get_fold(f):
             tr_all, te = np.where(fold != f)[0], np.where(fold == f)[0]
             tr, va = group_val(tr_all, y, group, f)
             return torch.from_numpy(X_raw).to(DEV), tr, va, te, None
+
+        def get_inner_f0():
+            tr0_all = np.where(fold != 0)[0]
+            tr0, _ = group_val(tr0_all, y, group, 0)
+            tr_in, va_in = group_val(tr0, y, group, 99)
+            return torch.from_numpy(X_raw).to(DEV), tr_in, va_in, None
 
     elif bench_name == "ws":
         from s28_ws_parity import C, ROOT, cw, labels_folds, split_idx
@@ -496,11 +533,14 @@ def run_frozen_bench(bench_name, fold_ids):
         A = np.load(f"{ROOT}/f_clip_l14_spot.npy").astype(np.float32)
         B = np.load(f"{ROOT}/f_clip_l14_s2rgb.npy").astype(np.float32).mean(1)
         X_raw = np.stack([A, B], 1)
+        folds_hash = hashlib.sha1(f_arr.tobytes()).hexdigest()[:12]
 
         def get_fold(f):
             tr, va, te = split_idx(f_arr, f)
             Z = np.stack([(X_raw[:, p] - X_raw[tr, p].mean(0)) / (X_raw[tr, p].std(0) + 1e-6) for p in range(2)], 1)
             return torch.from_numpy(Z).to(DEV), tr, va, te, cw(y, tr)
+
+        get_inner_f0 = None
 
     elif bench_name.startswith("milk_"):
         enc = bench_name[len("milk_") :]
@@ -511,30 +551,50 @@ def run_frozen_bench(bench_name, fold_ids):
         n_cls, d_b = 7, 256
         A = np.load(f"{ROOT}/f_{enc}_clin.npy").astype(np.float32)
         B = np.load(f"{ROOT}/f_{enc}_derm.npy").astype(np.float32)
+        milk_groups = os.environ.get("PE_MILK_GROUPS", "lesion")
+        folds_hash = hashlib.sha1(b"".join(np.ascontiguousarray(Fo[f][2]).tobytes() for f in range(5))).hexdigest()[:12]
 
         def get_fold(f):
             tr, va, te = Fo[f]
             Z = np.stack([zscore(A, tr), zscore(B, tr)], 1)
             return torch.from_numpy(Z).to(DEV), tr, va, te, class_weights(y[tr], 7)
 
+        def get_inner_f0():
+            tr0 = Fo[0][0]
+            a_in, b_in = split_val(len(tr0), 99, 0.2, y[tr0])
+            tr_in, va_in = tr0[a_in], tr0[b_in]
+            Z = np.stack([zscore(A, tr_in), zscore(B, tr_in)], 1)
+            return torch.from_numpy(Z).to(DEV), tr_in, va_in, class_weights(y[tr_in], 7)
+
     else:
         raise ValueError(bench_name)
 
+    rid = _run_id({"bench": bench_name, "d_b": d_b, "methods": _frozen_methods_grid(), "milk_groups": milk_groups, "folds_hash": folds_hash})
     out_json = os.path.join(OUTD, f"comm_frozen_{bench_name}.json")
     out_npz = out_json.replace(".json", "_probs.npz")
-    res = json.load(open(out_json)) if os.path.exists(out_json) else {"bench": bench_name, "d_b": d_b, "methods": {}}
-    probs = dict(np.load(out_npz)) if os.path.exists(out_npz) else {}
+    existing = json.load(open(out_json)) if os.path.exists(out_json) else {}
+    if existing.get("run_id") == rid:
+        res = existing
+        probs = dict(np.load(out_npz)) if os.path.exists(out_npz) else {}
+    else:
+        res = {"bench": bench_name, "d_b": d_b, "run_id": rid, "milk_groups": milk_groups, "methods": {}}
+        probs = {}
 
-    # Fold-0 mu sensitivity pilot for VB and MILK DINOv2-B
-    if bench_name in ("vb", "milk_dinov2_b"):
+    # Inner-tr mu sensitivity check on fold 0 (strictly disjoint from fold-0 va and all test sets!)
+    if bench_name in ("vb", "milk_dinov2_b") and get_inner_f0 is not None:
         pilot = res.setdefault("mu_pilot_f0", {})
-        X_f0, tr0, va0, te0, cw0 = get_fold(0)
+        X_in, tr_in, va_in, cw_in = get_inner_f0()
         for mu_v in (0.0, 0.01, 0.1):
             pk = f"fedpbcd_q5_mu{mu_v}"
             if pk not in pilot:
-                m0, _, inf0 = run_frozen_protocol(X_f0, y, tr0, va0, te0, n_cls, d_b, mode="split", Q=5, mu=mu_v, class_weight=cw0, seed=0)
-                pilot[pk] = {"metrics": m0, "bytes_act_per_train_sample": inf0["bytes_act_per_train_sample"], "messages_seq": inf0["messages_seq"]}
-                print(f"[{bench_name}] pilot {pk}: acc={m0['acc']:.2f} f1={m0['f1']:.2f}", flush=True)
+                _, _, inf0 = run_frozen_protocol(X_in, y, tr_in, va_in, va_in, n_cls, d_b, mode="split", Q=5, mu=mu_v, class_weight=cw_in, seed=0, eval_test=False)
+                pilot[pk] = {
+                    "best_val_loss": inf0["best_val_loss"],
+                    "val_metrics": inf0["val_metrics"],
+                    "bytes_act_per_train_sample": inf0["bytes_act_per_train_sample"],
+                    "messages_seq": inf0["messages_seq"],
+                }
+                print(f"[{bench_name}] inner pilot {pk}: val_acc={inf0['val_metrics']['acc']:.2f} val_f1={inf0['val_metrics']['f1']:.2f}", flush=True)
         _atomic_json(out_json, res)
 
     for name, kw in _frozen_methods_grid():
@@ -545,7 +605,7 @@ def run_frozen_bench(bench_name, fold_ids):
             if fk in mres["folds"] and pk in probs:
                 continue
             X_f, tr, va, te, cw_f = get_fold(f)
-            m, p, info = run_frozen_protocol(X_f, y, tr, va, te, n_cls, d_b, class_weight=cw_f, seed=f, **kw)
+            m, p, info = run_frozen_protocol(X_f, y, tr, va, te, n_cls, d_b, class_weight=cw_f, seed=f, eval_test=True, **kw)
             mres["folds"][fk] = info
             probs[pk] = p.astype(np.float32)
             probs[f"te_f{f}"] = te
@@ -579,9 +639,10 @@ def run_milk_lora_one(
     bs=64,
     wd=1e-4,
     clip_grad=1.0,
+    eval_test=True,
 ):
     from pe_common import DEV, metrics_from_proba, seed_all
-    from pe_split import SplitModel, _augment, _batch, _predict, amp, scaler
+    from pe_split import SplitModel, _augment, _batch, amp, scaler
     from s11_milk10k import ROOT, class_weights, folds, lesions
 
     les = lesions()
@@ -629,8 +690,8 @@ def run_milk_lora_one(
         return torch.cat(outs, 0)
 
     log = []
-    best, best_b_states, best_t_state = float("inf"), None, None
-    msgs_seq, b_up_tr, b_dn_tr, b_up_va = 0, 0, 0, 0
+    best, best_val_metrics, best_b_states, best_t_state = float("inf"), None, None, None
+    msgs_seq, b_up_tr, b_dn_tr, b_up_va, skipped_steps = 0, 0, 0, 0, 0
     t0 = time.time()
     step_idx = 0
     drift_accum = []
@@ -690,9 +751,7 @@ def run_milk_lora_one(
                 sc_p[k].unscale_(opt_p[k])
                 if clip_grad:
                     torch.nn.utils.clip_grad_norm_(party_params[k], clip_grad)
-                sc_p[k].step(opt_p[k])
-                sc_p[k].update()
-                sch_p[k].step()
+                skipped_steps += int(_scaler_step(sc_p[k], opt_p[k], sch_p[k]))
 
             step_idx += 1
             if step_idx % spe == 0 or step_idx == T:
@@ -700,7 +759,7 @@ def run_milk_lora_one(
                 lv = eval_split(va)
                 vl = F.cross_entropy(lv, yt[va]).item()
                 pv = F.softmax(lv, 1).cpu().numpy()
-                vm = {k: v * 100 for k, v in metrics_from_proba(y[va], pv).items()}
+                vm = {k: float(v) * 100 for k, v in metrics_from_proba(y[va], pv).items()}
                 msgs_seq += 1
                 b_up_va += len(va) * K * up_per_vec
                 mean_drift = float(np.mean(drift_accum)) if drift_accum else 0.0
@@ -717,6 +776,7 @@ def run_milk_lora_one(
                 }
                 if vl < best:
                     best = vl
+                    best_val_metrics = vm
                     best_b_states = [{n: v.detach().clone() for n, v in b.state_dict().items() if "lora_" in n or "running" in n or "num_batches" in n} for b in bottoms]
                     best_t_state = copy.deepcopy(top.state_dict())
                     rec["best"] = True
@@ -733,9 +793,12 @@ def run_milk_lora_one(
     for b, st in zip(bottoms, best_b_states):
         b.load_state_dict(st, strict=False)
     top.load_state_dict(best_t_state)
-    p = F.softmax(eval_split(te), 1).cpu().numpy()
-    m = {k: float(v) * 100 for k, v in metrics_from_proba(y[te], p).items()}
-    b_test = len(te) * K * up_per_vec
+    if eval_test:
+        p = F.softmax(eval_split(te), 1).cpu().numpy()
+        m = {k: float(v) * 100 for k, v in metrics_from_proba(y[te], p).items()}
+        b_test = len(te) * K * up_per_vec
+    else:
+        p, m, b_test = None, None, 0
     info = {
         "fold": f,
         "Q": Q,
@@ -747,6 +810,7 @@ def run_milk_lora_one(
         "epochs": epochs,
         "steps_total": int(T),
         "rounds_total": int(n_rounds),
+        "skipped_steps": int(skipped_steps),
         "messages_seq": int(msgs_seq),
         "bytes_train_up": int(b_up_tr),
         "bytes_train_down": int(b_dn_tr),
@@ -755,79 +819,90 @@ def run_milk_lora_one(
         "bytes_test_inference": int(b_test),
         "secs": time.time() - t0,
         "peak_mem_gb": torch.cuda.max_memory_allocated() / 1e9 if DEV.type == "cuda" else 0.0,
+        "best_val_loss": float(best),
+        "val_metrics": best_val_metrics,
         "log": log,
-        "metrics": m,
-        "te": te,
         "done": True,
     }
+    if m is not None:
+        info["metrics"] = m
+        info["te"] = te
     del model, opt_p, opt_t
     torch.cuda.empty_cache() if DEV.type == "cuda" else None
     return m, p, info
 
 
 def lora_milk_pilot():
+    """Fold-0 convergence & stability smoke check with a priori fixed hyperparams (mu=0.01, lr_lora=5e-4); no test scoring."""
+    from s11_milk10k import folds, lesions
+
+    y = lesions()["dx7"].to_numpy()
+    Fo = folds(y)
+    milk_groups = os.environ.get("PE_MILK_GROUPS", "lesion")
+    folds_hash = hashlib.sha1(b"".join(np.ascontiguousarray(Fo[f][2]).tobytes() for f in range(5))).hexdigest()[:12]
+    rid = _run_id({"pilot": True, "lr_lora": 5e-4, "mu": 0.01, "milk_groups": milk_groups, "folds_hash": folds_hash})
+
     out_json = os.path.join(OUTD, "comm_milk_lora_pilot.json")
-    res = json.load(open(out_json)) if os.path.exists(out_json) else {"runs": {}}
+    existing = json.load(open(out_json)) if os.path.exists(out_json) else {}
+    if existing.get("run_id") == rid:
+        res = existing
+    else:
+        res = {"run_id": rid, "milk_groups": milk_groups, "lr_lora_fixed": 5e-4, "mu_fixed": 0.01, "runs": {}}
+
     configs = [
         ("splitnn_q1_lr5e-4", dict(Q=1, mu=0.0, lr_lora=5e-4)),
-        ("fedpbcd_q5_mu0.0_lr5e-4", dict(Q=5, mu=0.0, lr_lora=5e-4)),
         ("fedpbcd_q5_mu0.01_lr5e-4", dict(Q=5, mu=0.01, lr_lora=5e-4)),
-        ("fedpbcd_q5_mu0.1_lr5e-4", dict(Q=5, mu=0.1, lr_lora=5e-4)),
-        ("fedpbcd_q5_mu0.0_lr1e-4", dict(Q=5, mu=0.0, lr_lora=1e-4)),
-        ("fedpbcd_q5_mu0.01_lr1e-4", dict(Q=5, mu=0.01, lr_lora=1e-4)),
-        ("fedpbcd_q5_mu0.1_lr1e-4", dict(Q=5, mu=0.1, lr_lora=1e-4)),
     ]
     for name, kw in configs:
         if name in res["runs"]:
             continue
-        m, _, info = run_milk_lora_one(0, **kw)
-        info.pop("te", None)
+        _, _, info = run_milk_lora_one(0, eval_test=False, **kw)
         res["runs"][name] = info
         _atomic_json(out_json, res)
-    # Pick best Q=5 config strictly on best fold-0 validation loss
-    q5_runs = {k: v for k, v in res["runs"].items() if k.startswith("fedpbcd_q5_")}
-    best_name = min(q5_runs, key=lambda k: min(r["val_loss"] for r in q5_runs[k]["log"]))
-    res["selected"] = {
-        "name": best_name,
-        "mu": q5_runs[best_name]["mu"],
-        "lr_lora": q5_runs[best_name]["lr_lora"],
-        "best_val_loss": min(r["val_loss"] for r in q5_runs[best_name]["log"]),
-    }
-    _atomic_json(out_json, res)
-    print("PILOT SELECTED:", res["selected"], flush=True)
+        max_drift = max((r["rel_emb_drift"] for r in info["log"]), default=0.0)
+        print(
+            f"PILOT STABILITY {name}: best_val_loss={info['best_val_loss']:.4f} "
+            f"val_f1={info['val_metrics']['f1']:.2f} max_drift={max_drift:.3f} skipped={info['skipped_steps']}",
+            flush=True,
+        )
 
 
 def lora_milk(fold_ids, mu=None, lr_lora=None):
     from pe_common import summarize
+    from s11_milk10k import folds, lesions
 
-    if mu is None or lr_lora is None:
-        pilot_p = os.path.join(OUTD, "comm_milk_lora_pilot.json")
-        if os.path.exists(pilot_p) and "selected" in json.load(open(pilot_p)):
-            sel = json.load(open(pilot_p))["selected"]
-            mu = sel["mu"] if mu is None else mu
-            lr_lora = sel["lr_lora"] if lr_lora is None else lr_lora
-        else:
-            mu = 0.01 if mu is None else mu
-            lr_lora = 5e-4 if lr_lora is None else lr_lora
+    mu = 0.01 if mu is None else mu
+    lr_lora = 5e-4 if lr_lora is None else lr_lora
+    y = lesions()["dx7"].to_numpy()
+    Fo = folds(y)
+    milk_groups = os.environ.get("PE_MILK_GROUPS", "lesion")
+    folds_hash = hashlib.sha1(b"".join(np.ascontiguousarray(Fo[f][2]).tobytes() for f in range(5))).hexdigest()[:12]
 
     variants = [
+        ("splitnn_q1", dict(Q=1, mu=0.0, lr_lora=lr_lora, comp_up="fp16", comp_down="fp16")),
         ("fedpbcd_q2", dict(Q=2, mu=mu, lr_lora=lr_lora, comp_up="fp16", comp_down="fp16")),
         ("fedpbcd_q5", dict(Q=5, mu=mu, lr_lora=lr_lora, comp_up="fp16", comp_down="fp16")),
-        ("csplit_q4_up", dict(Q=1, mu=0.0, lr_lora=5e-4, comp_up="q4", comp_down="fp16")),
-        ("csplit_top10_up", dict(Q=1, mu=0.0, lr_lora=5e-4, comp_up="top10", comp_down="fp16")),
-        ("csplit_q4_bi", dict(Q=1, mu=0.0, lr_lora=5e-4, comp_up="q4", comp_down="q4")),
+        ("csplit_q4_up", dict(Q=1, mu=0.0, lr_lora=lr_lora, comp_up="q4", comp_down="fp16")),
+        ("csplit_top10_up", dict(Q=1, mu=0.0, lr_lora=lr_lora, comp_up="top10", comp_down="fp16")),
+        ("csplit_q4_bi", dict(Q=1, mu=0.0, lr_lora=lr_lora, comp_up="q4", comp_down="q4")),
         ("csplit_q4_bi_q5", dict(Q=5, mu=mu, lr_lora=lr_lora, comp_up="q4", comp_down="q4")),
     ]
     for vname, kw in variants:
+        rid = _run_id({"variant": vname, "kw": kw, "milk_groups": milk_groups, "folds_hash": folds_hash})
         out_json = os.path.join(OUTD, f"comm_milk_lora_{vname}.json")
         out_npz = out_json.replace(".json", "_probs.npz")
-        res = json.load(open(out_json)) if os.path.exists(out_json) else {"variant": vname, "folds": {}}
-        probs = dict(np.load(out_npz)) if os.path.exists(out_npz) else {}
+        existing = json.load(open(out_json)) if os.path.exists(out_json) else {}
+        if existing.get("run_id") == rid:
+            res = existing
+            probs = dict(np.load(out_npz)) if os.path.exists(out_npz) else {}
+        else:
+            res = {"variant": vname, "run_id": rid, "milk_groups": milk_groups, "folds": {}}
+            probs = {}
         for f in fold_ids:
             fk = str(f)
             if fk in res["folds"] and res["folds"][fk].get("done") and f"f{f}_p" in probs:
                 continue
-            m, p, info = run_milk_lora_one(f, **kw)
+            m, p, info = run_milk_lora_one(f, eval_test=True, **kw)
             te = info.pop("te")
             res["folds"][fk] = info
             probs[f"f{f}_p"] = p.astype(np.float32)
@@ -900,16 +975,19 @@ def analysis(rdir):
             rows[mname] = entry
         out["frozen"][b] = rows
 
-    # MILK10k LoRA variants vs s27 milk_rounds_split (DINOv2-B LoRA Q=1) & vs frozen DINOv2-B upload
-    sp_p = os.path.join(rdir, "milk_rounds_split.json")
-    sp_f1 = np.array([json.load(open(sp_p))[str(f)]["final"]["f1"] for f in range(5)]) if os.path.exists(sp_p) else None
+    # MILK10k LoRA variants vs s31 splitnn_q1 (same engine), s27 milk_rounds_split, & frozen DINOv2-B upload
+    sp31_p = os.path.join(rdir, "comm_milk_lora_splitnn_q1.json")
+    sp31_d = json.load(open(sp31_p)) if os.path.exists(sp31_p) else {}
+    sp31_f1 = np.array([sp31_d["folds"][str(f)]["metrics"]["f1"] for f in range(5)]) if sp31_d.get("done") else None
+    sp27_p = os.path.join(rdir, "milk_rounds_split.json")
+    sp27_f1 = np.array([json.load(open(sp27_p))[str(f)]["final"]["f1"] for f in range(5)]) if os.path.exists(sp27_p) else None
     mr_p = os.path.join(rdir, "milk_reg.json")
     up_f1 = None
     if os.path.exists(mr_p):
         mr = json.load(open(mr_p))
         if "dinov2_b" in mr and "late fusion (weight on val)|views mean" in mr["dinov2_b"]:
             up_f1 = np.array(mr["dinov2_b"]["late fusion (weight on val)|views mean"]["f1s"])
-    for vname in ("fedpbcd_q2", "fedpbcd_q5", "csplit_q4_up", "csplit_top10_up", "csplit_q4_bi", "csplit_q4_bi_q5"):
+    for vname in ("splitnn_q1", "fedpbcd_q2", "fedpbcd_q5", "csplit_q4_up", "csplit_top10_up", "csplit_q4_bi", "csplit_q4_bi_q5"):
         jp = os.path.join(rdir, f"comm_milk_lora_{vname}.json")
         if not os.path.exists(jp):
             continue
@@ -930,8 +1008,10 @@ def analysis(rdir):
             "comp_up": d["folds"]["0"]["comp_up"],
             "comp_down": d["folds"]["0"]["comp_down"],
         }
-        if sp_f1 is not None:
-            entry["vs_split_lora_f1"] = _nb_test(f1s - sp_f1)
+        if sp31_f1 is not None and vname != "splitnn_q1":
+            entry["vs_splitnn_q1_f1"] = _nb_test(f1s - sp31_f1)
+        if sp27_f1 is not None:
+            entry["vs_s27_split_lora_f1"] = _nb_test(f1s - sp27_f1)
         if up_f1 is not None:
             entry["vs_one_upload_f1"] = _nb_test(f1s - up_f1)
         out["milk_lora"][vname] = entry
@@ -942,7 +1022,7 @@ def analysis(rdir):
 
 # ------------------------------------------------------------------ check (CPU)
 def check():
-    # 1. Verify Q=1, mu=0, round_fp16=False FedPBCD matches plain end-to-end SplitNN step-for-step!
+    # 1. Verify Q=1, mu=0, round_fp16=False FedPBCD and Q=1 C-VFL BOTH match plain SplitNN step-for-step!
     from pe_common import DEV, seed_all
 
     rng = np.random.default_rng(7)
@@ -952,9 +1032,12 @@ def check():
     tr, va, te = np.arange(50), np.arange(50, 65), np.arange(65, 80)
     X = torch.from_numpy(X_np).to(DEV)
 
-    # Run via run_frozen_protocol(Q=1, round_fp16=False)
-    m_fed, p_fed, _ = run_frozen_protocol(
+    _, p_fed, _ = run_frozen_protocol(
         X, y, tr, va, te, C, d_b, mode="split", Q=1, mu=0.0, comp_up="fp16", comp_down="fp16",
+        epochs=3, bs=16, lr=1e-3, wd=1e-4, seed=0, round_fp16=False, clip_grad=0.0,
+    )
+    _, p_cvfl1, inf_cvfl1 = run_frozen_protocol(
+        X, y, tr, va, te, C, d_b, mode="cvfl", Q=1, mu=0.0, comp_up="fp16", comp_down="fp16",
         epochs=3, bs=16, lr=1e-3, wd=1e-4, seed=0, round_fp16=False, clip_grad=0.0,
     )
 
@@ -994,23 +1077,39 @@ def check():
     bottoms.load_state_dict(bs_b)
     top.load_state_dict(bs_t)
     p_ref = F.softmax(_eval_frozen(bottoms, top, X, te, "fp16", round_fp16=False), 1).cpu().numpy()
-    diff = float(np.abs(p_fed - p_ref).max())
-    print(f"Q=1 SplitNN vs FedPBCD max prob diff: {diff:.2e}")
-    assert diff < 1e-6, diff
+    diff_fed = float(np.abs(p_fed - p_ref).max())
+    diff_cvfl1 = float(np.abs(p_cvfl1 - p_ref).max())
+    print(f"Q=1 SplitNN vs FedPBCD max prob diff={diff_fed:.2e} | vs C-VFL Q=1 max diff={diff_cvfl1:.2e}")
+    assert diff_fed < 1e-6 and diff_cvfl1 < 1e-6, (diff_fed, diff_cvfl1)
+    assert inf_cvfl1["bytes_model_sync"] == inf_cvfl1["rounds_total"] * K * inf_cvfl1["n_top_floats"] * 2
 
-    # 2. Verify Q=5, C-VFL, Compressed SplitNN, and byte formulas
+    # 2. Verify Q=5, C-VFL, Compressed SplitNN, eval_test=False, and byte formulas
     _, _, inf_q5 = run_frozen_protocol(X, y, tr, va, te, C, d_b, mode="split", Q=5, mu=0.01, epochs=3, bs=16, seed=0)
     _, _, inf_cvfl = run_frozen_protocol(X, y, tr, va, te, C, d_b, mode="cvfl", Q=5, comp_up="q4", epochs=3, bs=16, seed=0)
     _, _, inf_cs = run_frozen_protocol(X, y, tr, va, te, C, d_b, mode="split", Q=1, comp_up="top10", comp_down="q4", epochs=3, bs=16, seed=0)
+    m_no_te, p_no_te, inf_no_te = run_frozen_protocol(X, y, tr, va, te, C, d_b, mode="split", Q=1, epochs=3, bs=16, seed=0, eval_test=False)
+    assert m_no_te is None and p_no_te is None and "metrics" not in inf_no_te and "val_metrics" in inf_no_te
     assert comp_bytes_per_vec("fp16", 256) == 512
-    assert comp_bytes_per_vec("q4", 256) == 132
+    assert comp_bytes_per_vec("q4", 256) == 136
     assert comp_bytes_per_vec("top10", 256) == 26 * 4
     assert inf_q5["steps_total"] == T and inf_q5["rounds_total"] == int(np.ceil(T / 5))
     assert inf_cvfl["shared_labels"] is True and inf_cs["shared_labels"] is False
+    assert inf_cvfl["bytes_model_sync"] == inf_cvfl["rounds_total"] * K * inf_cvfl["n_top_floats"] * 2
 
-    # 3. Verify STE gradients flow cleanly for both quant4_ste and topk10_ste
+    # 3. Verify quant4_val fidelity on tiny scales (1e-4, 1e-6) and topk10 fp16 rounding + STE gradients
+    for scale in (1.0, 1e-4, 1e-6):
+        t = (torch.randn(8, 32) * scale)
+        tq = quant4_val(t)
+        span = (t.amax(dim=-1, keepdim=True) - t.amin(dim=-1, keepdim=True))
+        max_err = (tq - t).abs().amax(dim=-1, keepdim=True)
+        assert (max_err <= span / 30.0 + 1e-11).all(), (scale, max_err.max().item())
+    t_zero = torch.zeros(2, 16)
+    assert torch.equal(quant4_val(t_zero), t_zero)
+
     z = torch.randn(4, 32, requires_grad=True)
-    (quant4_ste(z).sum() + topk10_ste(z).sum()).backward()
+    tk = topk10_ste(z)
+    assert torch.allclose(tk.detach(), tk.detach().half().float(), atol=0.0, rtol=0.0)
+    (quant4_ste(z).sum() + tk.sum()).backward()
     assert z.grad is not None and torch.allclose(z.grad, torch.full_like(z, 2.0))
     print("s31 check ok")
 

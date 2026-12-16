@@ -1,8 +1,8 @@
-"""Stage 32 - Same-recipe frozen augmented-view control on satellite site folds (VertiBench and WorldStrat).
+"""Stage 32 - Distributional-parity frozen augmented-view control on satellite site folds (VertiBench and WorldStrat).
 
-Isolates encoder adaptation (LoRA) from training-recipe differences (augmentation, BN top, AdamW, OneCycleLR,
-unstandardised embeddings) by running the exact LoRA split-learning top recipe on E=10 pre-extracted augmented views
-from frozen CLIP-B/16 and CLIP-L/14, evaluating checkpoints on clean frozen features.  Also serves as a 1-message
+Isolates encoder adaptation (LoRA) from training-recipe differences (augmentation distribution, BN top, AdamW, OneCycleLR,
+unstandardised embeddings) by running the LoRA split-learning top recipe on E=10 pre-extracted augmented views from
+frozen CLIP-B/16 and CLIP-L/14, evaluating checkpoints on clean frozen features.  Also serves as a 1-message
 (E x volume) augmented-upload baseline with zero downward gradient communication.
 
   python s32_frozen_aug_split.py vb-extract [--encoders clip_b16,clip_l14] [--aug-seeds 0,1]
@@ -55,6 +55,10 @@ def _atomic_npz(path, **arrays):
     os.replace(tmp, path)
 
 
+def _n_steps(n, bs):
+    return n // bs + (1 if n % bs >= 2 else 0)
+
+
 def _make_top(in_dim, n_cls):
     import torch.nn as nn
 
@@ -72,7 +76,7 @@ def _amp():
 
 
 def _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, n_cls, epochs, bs, seed, class_weight=None):
-    """Exact top training recipe used by LoRA split learning (s28/s29/s30):
+    """Distributional-parity top training recipe matching LoRA split learning (s28/s29/s30):
     AdamW(lr=1e-3, wd=1e-4), OneCycleLR(pct_start=0.15), NO feature z-score, unweighted val-loss checkpoint.
     """
     import copy
@@ -84,7 +88,7 @@ def _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, n_cls, epochs, bs, see
     K, d = X_clean.shape[1], X_clean.shape[2]
     top = _make_top(K * d, n_cls).to(DEV)
     opt = torch.optim.AdamW(top.parameters(), lr=1e-3, weight_decay=1e-4)
-    spe = int(np.ceil(len(tr) / bs))
+    spe = _n_steps(len(tr), bs)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=1e-3, total_steps=epochs * spe, pct_start=0.15)
     w = None if class_weight is None else torch.tensor(class_weight, dtype=torch.float32, device=DEV)
     yt = torch.as_tensor(y, device=DEV)
@@ -107,6 +111,7 @@ def _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, n_cls, epochs, bs, see
             loss = F.cross_entropy(top(xb), yt[idx], weight=w)
             opt.zero_grad(set_to_none=True)
             loss.backward()
+            last_lr = opt.param_groups[0]["lr"]
             opt.step()
             sched.step()
             step += 1
@@ -118,7 +123,7 @@ def _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, n_cls, epochs, bs, see
             for i in range(0, len(X_va), 1024):
                 lv.append(top(X_va[i : i + 1024]))
             vl = F.cross_entropy(torch.cat(lv), yt[va]).item()
-        rec = {"epoch": ep + 1, "step": step, "train_loss": tot / max(n, 1), "val_loss": vl, "secs": time.time() - t0}
+        rec = {"epoch": ep + 1, "step": step, "lr": last_lr, "train_loss": tot / max(n, 1), "val_loss": vl, "secs": time.time() - t0}
         if vl < best:
             best = vl
             best_state = copy.deepcopy(top.state_dict())
@@ -167,7 +172,9 @@ def vb_extract(encoders, aug_seeds):
                 x = (x - m) / s
                 with _amp():
                     z = model(pixel_values=x).pooler_output.float()
-                out.append(z.cpu().numpy().astype(np.float16))
+                z_np = z.cpu().numpy().astype(np.float16)
+                assert np.isfinite(z_np).all()
+                out.append(z_np)
         return np.concatenate(out, 0)
 
     all_idx = np.arange(N)
@@ -181,23 +188,27 @@ def vb_extract(encoders, aug_seeds):
         dim = model.config.hidden_size
         if need_clean:
             t0 = time.time()
-            clean = np.zeros((N, 16, dim), np.float16)
+            tmp = f"{clean_path}.tmp{os.getpid()}.npy"
+            clean = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float16, shape=(N, 16, dim))
             for p in range(16):
                 clean[:, p] = encode_batch(model, parties[p], all_idx, aug_gen=None)
-            assert np.isfinite(clean.astype(np.float32)).all(), enc
-            _atomic_npy(clean_path, clean)
-            print(f"vb clean {enc} {clean.shape} ({time.time() - t0:.1f}s)", flush=True)
+            clean.flush()
+            del clean
+            os.replace(tmp, clean_path)
+            print(f"vb clean {enc} ({N}, 16, {dim}) ({time.time() - t0:.1f}s)", flush=True)
         for sd in need_seeds:
             t0 = time.time()
             aug_path = f"{CACHE}/faug_vb_aug10_{enc}_s{sd}.npy"
-            aug = np.zeros((E_VIEWS, N, 16, dim), np.float16)
+            tmp = f"{aug_path}.tmp{os.getpid()}.npy"
+            aug = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float16, shape=(E_VIEWS, N, 16, dim))
             g = torch.Generator().manual_seed(sd)
             for ep in range(E_VIEWS):
                 for p in range(16):
                     aug[ep, :, p] = encode_batch(model, parties[p], all_idx, aug_gen=g)
-            assert np.isfinite(aug.astype(np.float32)).all(), (enc, sd)
-            _atomic_npy(aug_path, aug)
-            print(f"vb aug10 {enc} seed={sd} {aug.shape} ({time.time() - t0:.1f}s)", flush=True)
+                aug.flush()
+            del aug
+            os.replace(tmp, aug_path)
+            print(f"vb aug10 {enc} seed={sd} ({E_VIEWS}, {N}, 16, {dim}) ({time.time() - t0:.1f}s)", flush=True)
         del model
         torch.cuda.empty_cache() if DEV.type == "cuda" else None
 
@@ -282,9 +293,10 @@ def vb_run(fold_ids, include_seed1=True):
                 "messages_train": 1,
                 "bytes_train_aug_upload": int(b_tr),
                 "bytes_val_clean_upload": int(b_va),
-                "bytes_total": int(b_tr + b_va),
-                "bytes_per_train_sample": float((b_tr + b_va) / len(tr)),
                 "bytes_test_inference": int(b_te),
+                "bytes_train_val_total": int(b_tr + b_va),
+                "bytes_total_with_test": int(b_tr + b_va + b_te),
+                "bytes_per_train_sample": float((b_tr + b_va) / len(tr)),
                 "secs": secs,
                 "log": log,
                 "metrics": m,
@@ -312,7 +324,8 @@ def ws_extract(encoders, aug_seeds):
                 continue
             model = CLIPVisionModel.from_pretrained(ENC[enc]).to(DEV).eval()
             d = model.config.hidden_size
-            aug = np.zeros((E_VIEWS, N, 2, d), np.float16)
+            tmp = f"{aug_path}.tmp{os.getpid()}.npy"
+            aug = np.lib.format.open_memmap(tmp, mode="w+", dtype=np.float16, shape=(E_VIEWS, N, 2, d))
             t0 = time.time()
             for ep in range(E_VIEWS):
                 rng = np.random.default_rng(sd * 1000 + ep)
@@ -325,11 +338,15 @@ def ws_extract(encoders, aug_seeds):
                     with torch.no_grad(), _amp():
                         fa = model(pixel_values=xa).pooler_output.float()
                         fb = model(pixel_values=xb).pooler_output.float().view(len(idx), 4, d).mean(1)
-                    aug[ep, idx, 0] = fa.cpu().numpy().astype(np.float16)
-                    aug[ep, idx, 1] = fb.cpu().numpy().astype(np.float16)
-            assert np.isfinite(aug.astype(np.float32)).all(), (enc, sd)
-            _atomic_npy(aug_path, aug)
-            print(f"ws aug10 {enc} seed={sd} {aug.shape} ({time.time() - t0:.1f}s)", flush=True)
+                    fa_np = fa.cpu().numpy().astype(np.float16)
+                    fb_np = fb.cpu().numpy().astype(np.float16)
+                    assert np.isfinite(fa_np).all() and np.isfinite(fb_np).all(), (enc, sd, ep, i)
+                    aug[ep, idx, 0] = fa_np
+                    aug[ep, idx, 1] = fb_np
+                aug.flush()
+            del aug
+            os.replace(tmp, aug_path)
+            print(f"ws aug10 {enc} seed={sd} ({E_VIEWS}, {N}, 2, {d}) ({time.time() - t0:.1f}s)", flush=True)
             del model
             torch.cuda.empty_cache() if DEV.type == "cuda" else None
 
@@ -354,7 +371,7 @@ def ws_run(fold_ids, include_seed1=True):
             B = np.load(sb).astype(np.float32).mean(1).astype(np.float16)
             clean_cache[enc] = np.stack([A, B], 1)
         X_clean = clean_cache[enc]
-        X_aug = np.load(aug_p)
+        X_aug = np.load(aug_p, mmap_mode="r")
         d = X_clean.shape[-1]
         for k in fold_ids:
             path = os.path.join(OUTD, f"ws_par_faug_{tag}_f{k}.json")
@@ -381,7 +398,12 @@ def ws_run(fold_ids, include_seed1=True):
                 "lr_top": 1e-3,
                 "messages_train": 1,
                 "bytes": {"train_aug_upload": int(b_tr), "val_clean_upload": int(b_va), "test": int(b_te)},
-                "bytes_total_per_train_sample": float((b_tr + b_va) / len(tr)),
+                "bytes_train_aug_upload": int(b_tr),
+                "bytes_val_clean_upload": int(b_va),
+                "bytes_test_inference": int(b_te),
+                "bytes_train_val_total": int(b_tr + b_va),
+                "bytes_total_with_test": int(b_tr + b_va + b_te),
+                "bytes_per_train_sample": float((b_tr + b_va) / len(tr)),
                 "secs": secs,
                 "log": log,
                 "final": m,
@@ -617,7 +639,8 @@ def check():
     m, p, log, secs = _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, C, epochs=5, bs=64, seed=0, class_weight=[1.0] * C)
     assert p.shape == (len(te), C) and np.allclose(p.sum(1), 1.0, atol=1e-5)
     assert len(log) == 5 and all("val_loss" in r for r in log)
-    assert log[-1]["step"] == 5 * 1  # ceil(65/64)=2, second batch of size 1 skipped -> 1 step/epoch
+    assert log[-1]["step"] == 5 * _n_steps(len(tr), 64) == 5
+    assert log[-1]["lr"] < 1e-5, f"OneCycleLR did not complete decay: {log[-1]['lr']}"
 
     # Verify revisit sampling without replacement & Nadeau-Bengio test
     revs = np.stack([np.random.default_rng(1).choice(16, 4, replace=False) for _ in range(20)])

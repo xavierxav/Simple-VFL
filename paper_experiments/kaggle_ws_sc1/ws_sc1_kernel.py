@@ -7,17 +7,25 @@ Results written to /kaggle/working/results, logs to /kaggle/working/logs.  Alway
 import glob
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
 
 BR = "claude/simple-vfl-paper-publication-qx73nw"
+PIN_SHA = ""  # Pinned to exact verified commit SHA before pushing to Kaggle
 REPO = "/tmp/repo"
 OUT, LOGS = "/kaggle/working/results", "/kaggle/working/logs"
+LIMIT_H = 11.0
 for d in (OUT, LOGS):
     os.makedirs(d, exist_ok=True)
 T0 = time.time()
+
+
+def _atomic_json(path, obj):
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w") as fh:
+        json.dump(obj, fh, indent=1)
+    os.replace(tmp, path)
 
 
 def run(cmd, **kw):
@@ -27,8 +35,10 @@ def run(cmd, **kw):
 
 
 if not os.path.isdir(os.path.join(REPO, ".git")):
-    run(["git", "clone", "-q", "--depth", "1", "--branch", BR, "https://github.com/xavierxav/Simple-VFL.git", REPO])
-print(run(["git", "-C", REPO, "log", "--oneline", "-1"], capture_output=True, text=True).stdout, flush=True)
+    run(["git", "clone", "-q", "--branch", BR, "https://github.com/xavierxav/Simple-VFL.git", REPO])
+if PIN_SHA:
+    run(["git", "-C", REPO, "checkout", "-q", PIN_SHA])
+print("HEAD:", run(["git", "-C", REPO, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip(), flush=True)
 run([sys.executable, "-m", "pip", "install", "-q", "peft"])
 run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)
 run("nvidia-smi --query-gpu=name,memory.total --format=csv; df -h /tmp /kaggle/working | tail -2", shell=True)
@@ -38,7 +48,10 @@ os.makedirs(WS3, exist_ok=True)
 for name in ["spot448.npy", "s2_0.npy", "s2_1.npy", "spot_seen.npy", "s2_0_seen.npy", "s2_1_seen.npy", "spot_stretch.npz"]:
     src = glob.glob(f"/kaggle/input/**/{name}", recursive=True)
     assert src, f"missing input {name}"
-    shutil.copy(src[0], os.path.join(WS3, name))
+    dst = os.path.join(WS3, name)
+    if os.path.lexists(dst):
+        os.unlink(dst)
+    os.symlink(src[0], dst)
 
 CWD = os.path.join(REPO, "paper_experiments")
 ENV = dict(os.environ, PE_OUT=OUT, PE_WS3=WS3, PYTHONUNBUFFERED="1")
@@ -50,17 +63,34 @@ tasks = [
     ("ws_faug_run", [sys.executable, "-u", "s32_frozen_aug_split.py", "ws-run", "--folds", "0,1,2,3,4"]),
     ("ws_comm_frozen", [sys.executable, "-u", "s31_comm_vfl.py", "frozen-ws", "--folds", "0,1,2,3,4"]),
 ]
-status = {}
+status = {"commit": run(["git", "-C", REPO, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(), "tasks": {}}
 for tname, cmd in tasks:
+    elapsed_h = (time.time() - T0) / 3600.0
+    if elapsed_h >= LIMIT_H:
+        status["tasks"][tname] = f"skipped (wall-clock {elapsed_h:.2f}h >= {LIMIT_H}h)"
+        print(f"[{time.time() - T0:.0f}s] {tname}: {status['tasks'][tname]}", flush=True)
+        _atomic_json(os.path.join(LOGS, "status.json"), status)
+        continue
     t = time.time()
     try:
         with open(os.path.join(LOGS, f"{tname}.log"), "w") as fh:
             code = subprocess.run(cmd, cwd=CWD, env=ENV, stdout=fh, stderr=subprocess.STDOUT).returncode
-        status[tname] = f"exit {code} in {time.time() - t:.0f}s"
+        status["tasks"][tname] = f"exit {code} in {time.time() - t:.0f}s"
     except Exception as e:  # noqa: BLE001
-        status[tname] = f"driver error {e!r}"
-    print(f"[{time.time() - T0:.0f}s] {tname}: {status[tname]}", flush=True)
-    json.dump(status, open(os.path.join(LOGS, "status.json"), "w"), indent=1)
+        status["tasks"][tname] = f"driver error {e!r}"
+    print(f"[{time.time() - T0:.0f}s] {tname}: {status['tasks'][tname]}", flush=True)
+    _atomic_json(os.path.join(LOGS, "status.json"), status)
 
-print("RESULTS:", sorted(os.listdir(OUT)), flush=True)
+expected = [
+    f"ws_par_faug_{tag}_f{f}.{ext}"
+    for tag in ("clip_b16", "clip_l14", "clip_l14_s1")
+    for f in range(5)
+    for ext in ("json", "probs.npz")
+]
+expected = [x.replace(".probs.npz", "_probs.npz") for x in expected] + ["comm_frozen_ws.json", "comm_frozen_ws_probs.npz"]
+present = sorted(os.listdir(OUT))
+missing = [f for f in expected if f not in present]
+status["inventory"] = {"expected_count": len(expected), "present_count": len(present), "missing": missing}
+_atomic_json(os.path.join(LOGS, "status.json"), status)
+print("RESULTS:", len(present), "missing:", missing, flush=True)
 sys.exit(0)
