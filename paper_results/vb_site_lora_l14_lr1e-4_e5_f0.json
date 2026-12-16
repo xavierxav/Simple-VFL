@@ -1,0 +1,51 @@
+{
+ "secs": 11532.492743253708,
+ "epochs": 5,
+ "bytes_total": 978452480,
+ "bytes_per_train_sample": 366050.3105125327,
+ "trainable_params": 41556828,
+ "peak_mem_gb": 6.723402752,
+ "log": [
+  {
+   "epoch": 1,
+   "val_loss": 0.8661414384841919,
+   "secs": 2271.5763885974884
+  },
+  {
+   "epoch": 2,
+   "val_loss": 0.8908437490463257,
+   "secs": 4541.656857252121
+  },
+  {
+   "epoch": 3,
+   "val_loss": 0.9490253925323486,
+   "secs": 6808.379092693329
+  },
+  {
+   "epoch": 4,
+   "val_loss": 0.9747819304466248,
+   "secs": 9076.005220890045
+  },
+  {
+   "epoch": 5,
+   "val_loss": 0.9634039998054504,
+   "secs": 11342.223668575287
+  }
+ ],
+ "metrics": {
+  "acc": 83.31210191082803,
+  "auc": 84.6676452990972,
+  "f1": 66.28982198856299,
+  "bacc": 66.63822508919021
+ },
+ "fold": 0,
+ "seed": 0,
+ "kind": "clip_l14_lora",
+ "batch_size": 32,
+ "lr_lora": 0.0001,
+ "lr_top": 0.001,
+ "tag": "lora_l14_lr1e-4_e5",
+ "messages_train": 845,
+ "implementation": "s30: shared frozen CLIP-L, one LoRA per party, exact chunked back-propagation",
+ "done": true
+}

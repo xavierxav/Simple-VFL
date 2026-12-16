@@ -79,7 +79,8 @@ macro("giMilkChanceTen", 1000 / ng if ng else None, "{:.2f}")
 # ---------------------------------------------------------------- VertiBench site folds, extra methods (stage 29)
 sx = load("vb_site_extras_analysis.json")
 for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("LgB", "logits_clip_b16"), ("Nat", "fedonce_nat"),
-                 ("Simclr", "fedonce_simclr"), ("Lora", "lora_clip_b16"), ("Rin", "split_r18in"), ("LoraL", "split_lora_l14")):
+                 ("Simclr", "fedonce_simclr"), ("Lora", "lora_clip_b16"), ("Rin", "split_r18in"), ("LoraL", "split_lora_l14"),
+                 ("LoraLr", "split_lora_l14_lr1e-4_e5")):
     r = get(sx, key)
     macro(f"sx{tag}Acc", get(r, "oof_acc"))
     macro(f"sx{tag}Delta", get(r, "delta_acc"))
@@ -87,7 +88,7 @@ for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("Lg
     macro(f"sx{tag}Lo", ci[0])
     macro(f"sx{tag}Hi", ci[1])
     vu = get(r, "vs_clip_l14_upload")  # split learning against one upload of CLIP-L features, same folds
-    if tag in ("Lora", "Rin", "LoraL"):
+    if tag in ("Lora", "Rin", "LoraL", "LoraLr"):
         macro(f"sx{tag}VsUp", get(vu, "delta_acc"))
         macro(f"sx{tag}VsUpAbs", abs(get(vu, "delta_acc")) if get(vu, "delta_acc") is not None else None)
         macro(f"sx{tag}VsUpLo", (get(vu, "delta_acc_ci95") or [None, None])[0])
@@ -99,7 +100,7 @@ for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("Lg
 for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("LgB", "logits_clip_b16")):
     macro(f"sx{tag}Msgs", get(sx, "costs", key, "messages_mean"), "{:.0f}")
 
-for tag, rec in (("Rin", "r18in"), ("Lora", "lora"), ("LoraL", "lora_l14")):  # split learning on the site folds: sequential training messages, mean over folds
+for tag, rec in (("Rin", "r18in"), ("Lora", "lora"), ("LoraL", "lora_l14"), ("LoraLr", "lora_l14_lr1e-4_e5")):  # split learning on the site folds: sequential training messages, mean over folds
     js = [load(f"vb_site_{rec}_f{k}.json") for k in range(5)]
     js = [j for j in js if j and j.get("done")]
     macro(f"sx{tag}Msgs", sum(j["messages_train"] for j in js) / 5 if len(js) == 5 else None, "{:,.0f}")
@@ -235,6 +236,7 @@ ROWS = [  # (group, method, encoder, sequential messages (range over the benchma
     ("Logit heads", "CLIP-L / DINOv2-g", "200--300", "sxLgClipAcc", "wpLogitsFOne", "frMilkLogitBest"),
     ("Split learning, LoRA", "CLIP-B / DINOv2-B", "750--1{,}700", "sxLoraAcc", "wpLoraFOne", "frMilkBest"),
     ("Split learning, LoRA", "CLIP-L / --", "750--1{,}700", "sxLoraLAcc", "wpLoraLFOne", None),
+    ("\\quad lower LoRA rate, 5 epochs", "CLIP-L / --", "850", "sxLoraLrAcc", None, None),
     ("\\quad dermoscopic party alone", "-- / DINOv2-B", "1{,}000", None, None, "rdSplitDermOnlyFOne"),
 ]
 lines = []
@@ -258,7 +260,7 @@ FLROWS = [  # (macro key, benchmark, json path, metric, label, site-bootstrap ma
     ("VbClipSn", "vb", "upload_clip_l14_vs_splitnn", "acc", "One upload (CLIP-L) $-$ SplitNN", ("sfClipDelta", "sfClipLo", "sfClipHi")),
     ("VbPrimSn", "vb", "upload_64B_vs_splitnn", "acc", "64-byte upload $-$ SplitNN", ("sfPrimDelta", "sfPrimLo", "sfPrimHi")),
     ("VbLoraLUp", "vb", "lora_l14_vs_upload_clip_l14", "acc", "CLIP-L LoRA split $-$ one upload (CLIP-L)", ("sxLoraLVsUp", "sxLoraLVsUpLo", "sxLoraLVsUpHi")),
-    ("VbLoraLrUp", "vb", "lora_l14_lr1e-4_vs_upload_clip_l14", "acc", "\\quad lower rate (App.~\\ref{app:repro})", None),
+    ("VbLoraLrUp", "vb", "lora_l14_lr1e-4_vs_upload_clip_l14", "acc", "\\quad lower rate (App.~\\ref{app:repro})", ("sxLoraLrVsUp", "sxLoraLrVsUpLo", "sxLoraLrVsUpHi")),
     ("WsClipVb", "ws", "upload_clip_l14_vs_split_vb", "f1", "One upload (CLIP-L) $-$ SplitNN, VB recipe", ("wpClipLDFOne", "wpClipLDFOneLo", "wpClipLDFOneHi")),
     ("WsClipVbAcc", "ws", "upload_clip_l14_vs_split_vb", "acc", "\\quad same, accuracy", ("wpClipLDAcc", "wpClipLDAccLo", "wpClipLDAccHi")),
     ("WsLgUp", "ws", "logits_clip_l14_vs_upload_clip_l14", "f1", "Logit heads $-$ one upload (CLIP-L)", ("wpLogitsVsUpFOne", "wpLogitsVsUpFOneLo", "wpLogitsVsUpFOneHi")),

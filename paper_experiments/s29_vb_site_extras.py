@@ -224,7 +224,8 @@ def analysis(rdir):
         y = z["y"]
         P_all[os.path.basename(pz)[len("vb_site_x_"):-len("_probs.npz")]] = z["P"]
     split_done = {}
-    for kind, (tag, _, _) in SPLIT.items():  # split learning, one run per fold
+    # split learning, one run per fold; + the lower-rate CLIP-L recipe of stage 30 (analysis only)
+    for kind, (tag, _, _) in list(SPLIT.items()) + [("clip_l14_lora_lr", ("lora_l14_lr1e-4_e5", 5, 32))]:
         lp = np.full((len(y), 4), np.nan, np.float32)
         done = []
         for f in range(K):
