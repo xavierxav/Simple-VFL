@@ -12,7 +12,7 @@ import sys
 import time
 
 BR = "claude/simple-vfl-paper-publication-qx73nw"
-PIN_SHA = "a478d738de490b0c1f72245aaaee425a42198570"  # Pinned to verified commit SHA
+PIN_SHA = "ee0d630d2116a1db8a715763dbc9a816f68f91ce"  # Pinned to verified commit SHA
 REPO = "/tmp/repo"
 OUT, LOGS = "/kaggle/working/results", "/kaggle/working/logs"
 LIMIT_H = 11.0
