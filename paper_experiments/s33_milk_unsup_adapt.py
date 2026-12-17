@@ -327,14 +327,14 @@ def adapt_party_ssl(
 
 @torch.no_grad()
 def extract_1v_and_d8(backbone, imgs_uint8, bs=256):
-    """Extract clean 1-view [N, d] and 8-dihedral-view average [N, d] fp16 features (matching s19 per-view fp16 rounding)."""
+    """Extract clean 1-view [N, d] fp16 and 8-dihedral-view average [N, d] fp32 features (matching s19 per-view fp16 rounding)."""
     from pe_common import DEV
 
     backbone.eval()
     N = len(imgs_uint8)
     d = backbone.base_model.model.config.hidden_size
     f1 = np.zeros((N, d), np.float16)
-    fd8 = np.zeros((N, d), np.float16)
+    fd8 = np.zeros((N, d), np.float32)
     T = [(r, fl) for fl in (False, True) for r in range(4)]
     for i in range(0, N, bs):
         xb = torch.from_numpy(np.ascontiguousarray(imgs_uint8[i : i + bs])).to(DEV).float() / 255.0
@@ -348,7 +348,7 @@ def extract_1v_and_d8(backbone, imgs_uint8, bs=256):
             if v_i == 0:
                 f1[i : i + len(xb)] = feat_h.cpu().numpy()
             acc += feat_h.float()
-        fd8[i : i + len(xb)] = (acc / 8.0).cpu().numpy().astype(np.float16)
+        fd8[i : i + len(xb)] = (acc / 8.0).cpu().numpy()
     assert np.isfinite(f1).all() and np.isfinite(fd8).all()
     return f1, fd8
 
@@ -668,7 +668,7 @@ def check():
 
     # Verify extract_1v_and_d8 & hash sensitivity
     f1, fd8 = extract_1v_and_d8(bb_trained, imgs[:6], bs=4)
-    assert f1.shape == (6, dim) and fd8.shape == (6, dim) and f1.dtype == np.float16 and fd8.dtype == np.float16
+    assert f1.shape == (6, dim) and fd8.shape == (6, dim) and f1.dtype == np.float16 and fd8.dtype == np.float32
     assert _adapt_hash("simclr_anchored", [0, 1, 2], 1.0, 20, 128, 5e-5, 1e-3, 1e-4) != _adapt_hash("simclr_anchored", [0, 1, 3], 1.0, 20, 128, 5e-5, 1e-3, 1e-4)
     assert _adapt_hash("simclr_anchored", [0, 1, 2], 1.0, 20, 128, 5e-5, 1e-3, 1e-4) != _adapt_hash("simclr_plain", [0, 1, 2], 0.0, 20, 128, 5e-5, 1e-3, 1e-4)
     print("s33 check ok")

@@ -75,6 +75,11 @@ def _load_probs(path, expected_y_te):
     return d
 
 
+def _renorm_proba(p):
+    p64 = np.clip(np.asarray(p, dtype=np.float64), 0.0, 1.0)
+    return p64 / np.clip(p64.sum(axis=1, keepdims=True), 1e-12, None)
+
+
 def _n_steps(n, bs):
     return n // bs + (1 if n % bs >= 2 else 0)
 
@@ -316,9 +321,9 @@ def run_oneupload(encoders, seeds=(0, 1, 2)):
     yt = torch.as_tensor(y, device=DEV)
     te = np.arange(ntr, len(y))
     out_json = os.path.join(OUTD, "cifar100_comp.json")
-    out_npz = out_json.replace(".json", "_probs.npz")
+    out_npz = out_json.replace(".json", "_preds.npz")
     res = json.load(open(out_json)) if os.path.exists(out_json) else {"encoders": {}}
-    probs = _load_probs(out_npz, y[te])
+    preds = _load_probs(out_npz, y[te])
 
     for enc in encoders:
         eres = res["encoders"].setdefault(enc, {})
@@ -339,13 +344,13 @@ def run_oneupload(encoders, seeds=(0, 1, 2)):
             tr_n = None
             for s in seeds:
                 pk = f"{enc}|{cname}_s{s}"
-                if str(s) in existing and pk in probs:
+                if str(s) in existing and pk in preds:
                     continue
                 tr, va = split_val(ntr, s, 0.1, y[:ntr])
                 tr_n = len(tr)
                 m = train_head(X[tr], yt[tr], X[va], yt[va], NCLS, arch="mlp2", seed=s)
                 new_runs[s] = evaluate_all(m, X[te], yt[te])
-                probs[pk] = predict_proba(m, X[te]).cpu().numpy().astype(np.float16)
+                preds[pk] = predict_proba(m, X[te]).argmax(1).cpu().numpy().astype(np.int16)
             if new_runs or "accs" not in cell:
                 if tr_n is None:
                     tr0, _ = split_val(ntr, seeds[0], 0.1, y[:ntr])
@@ -359,7 +364,7 @@ def run_oneupload(encoders, seeds=(0, 1, 2)):
                     },
                 )
                 print(f"{enc:10s} {cname:20s} {fmt(cell)}", flush=True)
-                _atomic_npz(out_npz, y_te=y[te], **probs)
+                _atomic_npz(out_npz, y_te=y[te], **preds)
                 _atomic_json(out_json, res)
 
 
@@ -406,9 +411,9 @@ def run_frozen_split(encoders, seeds=(0, 1, 2)):
     yt = torch.as_tensor(y, device=DEV)
     te = np.arange(ntr, len(y))
     out_json = os.path.join(OUTD, "cifar100_comp.json")
-    out_npz = out_json.replace(".json", "_probs.npz")
+    out_npz = out_json.replace(".json", "_preds.npz")
     res = json.load(open(out_json)) if os.path.exists(out_json) else {"encoders": {}}
-    probs = _load_probs(out_npz, y[te])
+    preds = _load_probs(out_npz, y[te])
 
     for enc in encoders:
         aug = np.load(_aug_path(enc), mmap_mode="r")
@@ -425,7 +430,7 @@ def run_frozen_split(encoders, seeds=(0, 1, 2)):
             tr_len, va_len = None, None
             for s in seeds:
                 pk = f"{enc}|{cname}_s{s}"
-                if str(s) in existing and pk in probs:
+                if str(s) in existing and pk in preds:
                     continue
                 tr, va = split_val(ntr, s, 0.1, y[:ntr])
                 tr_len, va_len = len(tr), len(va)
@@ -468,7 +473,7 @@ def run_frozen_split(encoders, seeds=(0, 1, 2)):
                 secs = time.time() - t0
                 new_runs[s] = ev
                 secs_by_seed[str(s)] = secs
-                probs[pk] = p.astype(np.float16)
+                preds[pk] = p.argmax(1).astype(np.int16)
                 print(f"{enc:10s} {cname:18s} s{s}: acc={ev['acc']*100:.2f} ({secs:.1f}s)", flush=True)
             if new_runs or "accs" not in cell:
                 if tr_len is None:
@@ -484,7 +489,7 @@ def run_frozen_split(encoders, seeds=(0, 1, 2)):
                     },
                 )
                 cell["secs_per_seed"] = [secs_by_seed.get(str(s), 0.0) for s in cell["seeds"]]
-                _atomic_npz(out_npz, y_te=y[te], **probs)
+                _atomic_npz(out_npz, y_te=y[te], **preds)
                 _atomic_json(out_json, res)
 
 
@@ -570,7 +575,7 @@ def run_pilot(encoders):
     out_json = os.path.join(OUTD, "cifar100_pilot.json")
     res = json.load(open(out_json)) if os.path.exists(out_json) else {"runs": {}}
 
-    # Cache seed-0 probabilities + run metadata so run_lora_full reuses matching LR without re-running seed 0.
+    # Cache seed-0 float32 probabilities + run metadata so run_lora_full reuses matching LR without re-running seed 0.
     # Strictly val-only reporting: pilot never computes, logs, or saves test metrics.
     cache_json = os.path.join(OUTD, "cifar100_comp_lora_seeds.json")
     cache_npz = cache_json.replace(".json", "_probs.npz")
@@ -587,11 +592,11 @@ def run_pilot(encoders):
                 _, p, info = _run_lora_one(enc, parties, y, tr, va, te, lr_lora=lr_l, seed=0, epochs=EPOCHS, score_test=False)
                 res["runs"][rkey] = info
                 scache[rkey] = info
-                sprobs[rkey] = p.astype(np.float16)
+                sprobs[rkey] = p.astype(np.float32)
                 _atomic_npz(cache_npz, y_te=y[te], **sprobs)
                 _atomic_json(cache_json, scache)
                 _atomic_json(out_json, res)
-    # Pick best lr_lora per encoder strictly on 4q validation loss
+    # Pick best lr_lora per encoder strictly on 4q validation loss, merging across partial invocations
     sel = {}
     for enc in encoders:
         cands = {k: v for k, v in res["runs"].items() if k.startswith(f"{enc}|4q|")}
@@ -604,9 +609,9 @@ def run_pilot(encoders):
                 "secs": cands[best_k]["secs"],
                 "peak_mem_gb": cands[best_k]["peak_mem_gb"],
             }
-    res["selected"] = sel
+    res.setdefault("selected", {}).update(sel)
     _atomic_json(out_json, res)
-    print("CIFAR100 PILOT SELECTED (val-only):", sel, flush=True)
+    print("CIFAR100 PILOT SELECTED (val-only):", res["selected"], flush=True)
 
 
 def run_lora_full(encoders, seeds=(0, 1, 2), lr_map=None):
@@ -625,9 +630,9 @@ def run_lora_full(encoders, seeds=(0, 1, 2), lr_map=None):
     sprobs = _load_probs(cache_npz, y[te])
 
     out_json = os.path.join(OUTD, "cifar100_comp.json")
-    out_npz = out_json.replace(".json", "_probs.npz")
+    out_npz = out_json.replace(".json", "_preds.npz")
     res = json.load(open(out_json)) if os.path.exists(out_json) else {"encoders": {}}
-    probs = _load_probs(out_npz, y[te])
+    preds = _load_probs(out_npz, y[te])
 
     for enc in encoders:
         lr_l = lr_map.get(enc) or pilot_sel.get(enc, {}).get("lr_lora") or 1e-4
@@ -644,12 +649,12 @@ def run_lora_full(encoders, seeds=(0, 1, 2), lr_map=None):
             meta_info = None
             for s in seeds:
                 pk = f"{enc}|{cname}_s{s}"
-                if str(s) in existing and pk in probs:
+                if str(s) in existing and pk in preds:
                     continue
                 rkey = f"{enc}|{short}|lr{_lr_tag(lr_l)}|s{s}"
                 if rkey in scache and rkey in sprobs:
                     info = scache[rkey]
-                    p = sprobs[rkey].astype(np.float32)
+                    p = _renorm_proba(sprobs[rkey])
                     m = metrics_from_proba(y[te], p)
                     info["metrics"] = {k: float(v) * 100 for k, v in m.items()}
                     scache[rkey] = info
@@ -658,13 +663,13 @@ def run_lora_full(encoders, seeds=(0, 1, 2), lr_map=None):
                     tr, va = split_val(ntr, s, 0.1, y[:ntr])
                     m, p, info = _run_lora_one(enc, parties, y, tr, va, te, lr_lora=lr_l, seed=s, epochs=EPOCHS, score_test=True)
                     scache[rkey] = info
-                    sprobs[rkey] = p.astype(np.float16)
+                    sprobs[rkey] = p.astype(np.float32)
                     _atomic_npz(cache_npz, y_te=y[te], **sprobs)
                     _atomic_json(cache_json, scache)
                 new_runs[s] = m
                 secs_by_seed[str(s)] = info["secs"]
                 meta_info = info
-                probs[pk] = p.astype(np.float16)
+                preds[pk] = p.argmax(1).astype(np.int16)
             if new_runs or "accs" not in cell:
                 if meta_info is None:
                     rkey0 = f"{enc}|{short}|lr{_lr_tag(lr_l)}|s{seeds[0]}"
@@ -681,7 +686,7 @@ def run_lora_full(encoders, seeds=(0, 1, 2), lr_map=None):
                 )
                 cell["secs_per_seed"] = [secs_by_seed.get(str(s), 0.0) for s in cell["seeds"]]
                 print(f"{enc:10s} {cname:18s} {fmt(cell)}", flush=True)
-                _atomic_npz(out_npz, y_te=y[te], **probs)
+                _atomic_npz(out_npz, y_te=y[te], **preds)
                 _atomic_json(out_json, res)
 
 
@@ -736,7 +741,8 @@ def analysis(rdir):
 
 # ------------------------------------------------------------------ check (CPU)
 def check():
-    """Verify chunked shared-tower gradient equivalence + NPZ resume + partial-seed merge + analysis alignment."""
+    """Verify chunked shared-tower gradient equivalence + NPZ resume + 100-class metrics_from_proba + analysis alignment."""
+    from pe_common import metrics_from_proba
     from transformers import CLIPVisionConfig, Dinov2Config
 
     global CHUNK, CHUNK_NG
@@ -801,18 +807,19 @@ def check():
     assert _lr_tag(1e-4) != _lr_tag(1.5e-4)
     assert _n_steps(65, 64) == 1 and _n_steps(66, 64) == 2
 
-    # Temp-dir test: NPZ y_te round-trip, partial-seed merge, and seed-aligned interaction delta
+    # Temp-dir test: NPZ y_te round-trip, 100-class metrics_from_proba (fp32 & renormalized fp16), partial-seed merge
     with tempfile.TemporaryDirectory() as td:
         pz = os.path.join(td, "test_probs.npz")
-        y_te = np.array([0, 1, 2, 1])
-        probs = {"a": np.zeros((4, 3), np.float16)}
-        _atomic_npz(pz, y_te=y_te, **probs)
-        probs2 = _load_probs(pz, y_te)
-        assert "y_te" not in probs2 and "a" in probs2
-        probs2["b"] = np.ones((4, 3), np.float16)
-        _atomic_npz(pz, y_te=y_te, **probs2)
-        probs3 = _load_probs(pz, y_te)
-        assert set(probs3) == {"a", "b"}
+        y_100 = np.arange(200) % 100
+        rng100 = np.random.default_rng(3)
+        p_rand = rng100.dirichlet(np.ones(100), size=200)
+        p_rand[0] = np.full(100, 0.01)  # exact uniform 0.01 row whose fp16 cast drifts sum to 1.0002136
+        _atomic_npz(pz, y_te=y_100, p32=p_rand.astype(np.float32), p16=p_rand.astype(np.float16))
+        loaded = _load_probs(pz, y_100)
+        assert "y_te" not in loaded
+        m32 = metrics_from_proba(y_100, _renorm_proba(loaded["p32"]))
+        m16 = metrics_from_proba(y_100, _renorm_proba(loaded["p16"]))
+        assert np.isfinite(m32["auc"]) and np.isfinite(m16["auc"]) and abs(m32["auc"] - m16["auc"]) < 1e-3
 
         c_f1, c_f4, c_l1, c_l4 = {}, {}, {}, {}
         _merge_seed_summary(c_f1, {0: {"acc": 0.40}, 2: {"acc": 0.44}})

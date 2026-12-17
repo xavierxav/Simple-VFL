@@ -392,6 +392,14 @@ def run_frozen_protocol(
             with torch.no_grad():
                 h_hat = [compress_ste(b(X[idx, k]), comp_up, round_fp16=round_fp16).detach() for k, b in enumerate(bottoms)]
             top_snap = copy.deepcopy(top)
+            if round_fp16:
+                with torch.no_grad():
+                    for p_snap in top_snap.parameters():
+                        if p_snap.is_floating_point():
+                            p_snap.copy_(p_snap.half().float())
+                    for b_snap in top_snap.buffers():
+                        if b_snap.is_floating_point():
+                            b_snap.copy_(b_snap.half().float())
             top_snap.train()
             for p_snap in top_snap.parameters():
                 p_snap.requires_grad_(False)

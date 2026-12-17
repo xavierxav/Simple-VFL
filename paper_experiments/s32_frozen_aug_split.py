@@ -262,7 +262,7 @@ def vb_run(fold_ids, include_seed1=True):
         if enc not in loaded:
             loaded[enc] = {"clean": np.load(clean_p)}
         if aug_sd not in loaded[enc]:
-            loaded[enc][aug_sd] = np.load(aug_p)
+            loaded[enc][aug_sd] = np.load(aug_p, mmap_mode="r")
         X_clean = loaded[enc]["clean"]
         X_aug = loaded[enc][aug_sd]
         d = X_clean.shape[-1]
@@ -386,7 +386,7 @@ def ws_run(fold_ids, include_seed1=True):
             b_tr = 10 * len(tr) * 2 * d * 2
             b_va = len(va) * 2 * d * 2
             b_te = len(te) * 2 * d * 2
-            _atomic_npz(pz, te=te, y=y[te], final=p.astype(np.float16))
+            _atomic_npz(pz, te=te, y=y[te], final=p.astype(np.float32))
             info = {
                 "tag": tag,
                 "encoder": enc,

@@ -65,32 +65,47 @@ tasks = [
 ]
 status = {"commit": run(["git", "-C", REPO, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(), "tasks": {}}
 for tname, cmd in tasks:
-    elapsed_h = (time.time() - T0) / 3600.0
-    if elapsed_h >= LIMIT_H:
-        status["tasks"][tname] = f"skipped (wall-clock {elapsed_h:.2f}h >= {LIMIT_H}h)"
+    rem_s = LIMIT_H * 3600.0 - (time.time() - T0)
+    if rem_s <= 60:
+        status["tasks"][tname] = f"skipped (wall-clock {(time.time() - T0) / 3600.0:.2f}h >= {LIMIT_H}h)"
         print(f"[{time.time() - T0:.0f}s] {tname}: {status['tasks'][tname]}", flush=True)
         _atomic_json(os.path.join(LOGS, "status.json"), status)
         continue
     t = time.time()
     try:
         with open(os.path.join(LOGS, f"{tname}.log"), "w") as fh:
-            code = subprocess.run(cmd, cwd=CWD, env=ENV, stdout=fh, stderr=subprocess.STDOUT).returncode
+            code = subprocess.run(cmd, cwd=CWD, env=ENV, stdout=fh, stderr=subprocess.STDOUT, timeout=int(rem_s)).returncode
         status["tasks"][tname] = f"exit {code} in {time.time() - t:.0f}s"
+    except subprocess.TimeoutExpired:
+        status["tasks"][tname] = f"timeout after {time.time() - t:.0f}s"
     except Exception as e:  # noqa: BLE001
         status["tasks"][tname] = f"driver error {e!r}"
     print(f"[{time.time() - T0:.0f}s] {tname}: {status['tasks'][tname]}", flush=True)
     _atomic_json(os.path.join(LOGS, "status.json"), status)
 
 expected = [
-    f"ws_par_faug_{tag}_f{f}.{ext}"
+    f"ws_par_faug_{tag}_f{f}_{ext}".replace("_json", ".json")
     for tag in ("clip_b16", "clip_l14", "clip_l14_s1")
     for f in range(5)
     for ext in ("json", "probs.npz")
-]
-expected = [x.replace(".probs.npz", "_probs.npz") for x in expected] + ["comm_frozen_ws.json", "comm_frozen_ws_probs.npz"]
+] + ["comm_frozen_ws.json", "comm_frozen_ws_probs.npz"]
 present = sorted(os.listdir(OUT))
 missing = [f for f in expected if f not in present]
-status["inventory"] = {"expected_count": len(expected), "present_count": len(present), "missing": missing}
+incomplete = []
+for f in expected:
+    if not f.endswith(".json") or f in missing:
+        continue
+    try:
+        d = json.load(open(os.path.join(OUT, f)))
+        if f == "comm_frozen_ws.json":
+            ms = d.get("methods", {})
+            if len(ms) < 14 or any(len(v.get("folds", {})) < 5 or "summary" not in v for v in ms.values()):
+                incomplete.append(f)
+        elif not d.get("done"):
+            incomplete.append(f)
+    except (OSError, ValueError):
+        incomplete.append(f)
+status["inventory"] = {"expected_count": len(expected), "present_count": len(present), "missing": missing, "incomplete_jsons": incomplete}
 _atomic_json(os.path.join(LOGS, "status.json"), status)
-print("RESULTS:", len(present), "missing:", missing, flush=True)
+print("RESULTS:", len(present), "missing:", missing, "incomplete:", incomplete, flush=True)
 sys.exit(0)
