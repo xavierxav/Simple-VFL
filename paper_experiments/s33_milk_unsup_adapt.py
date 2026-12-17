@@ -363,17 +363,18 @@ def _ssl_recipe(method):
     return dict(anchor_lam=(1.0 if method == "simclr_anchored" else 0.0), epochs=20, bs=128, lr_lora=5e-5, lr_proj=1e-3, wd=1e-4)
 
 
-def run_adapt(regime, methods, fold_ids):
+def run_adapt(regime, methods, fold_ids, parties=("clin", "derm")):
     from pe_common import DEV
     from s11_milk10k import ROOT, folds, lesions
 
     y = lesions()["dx7"].to_numpy()
     Fo = folds(y)
-    imgs = {p: np.load(f"{ROOT}/img_{p}.npy", mmap_mode="r") for p in ("clin", "derm")}
+    imgs = {p: np.load(f"{ROOT}/img_{p}.npy", mmap_mode="r") for p in parties}
     cdir = _cache_dir()
     os.makedirs(cdir, exist_ok=True)
     milk_groups = os.environ.get("PE_MILK_GROUPS", "lesion")
-    diag_path = os.path.join(OUTD, f"milk_unsup_{regime}_adapt_logs.json")
+    psuf = "" if tuple(parties) == ("clin", "derm") else f"_{'_'.join(parties)}"
+    diag_path = os.path.join(OUTD, f"milk_unsup_{regime}_adapt_logs{psuf}.json")
     existing = json.load(open(diag_path)) if os.path.exists(diag_path) else {}
     diags = existing if existing.get("_milk_groups") in (None, milk_groups) else {}
     diags["_milk_groups"] = milk_groups
@@ -387,7 +388,8 @@ def run_adapt(regime, methods, fold_ids):
 
         for tag, idx in adapt_tasks:
             ahash = _adapt_hash(method, idx, **rcp)
-            for pi, party in enumerate(("clin", "derm")):
+            for party in parties:
+                pi = 0 if party == "clin" else 1
                 p1 = os.path.join(cdir, f"{method}_{tag}_{party}_{ahash}_1v.npy")
                 p8 = os.path.join(cdir, f"{method}_{tag}_{party}_{ahash}_d8.npy")
                 key = f"{method}|{tag}|{party}"
@@ -680,20 +682,22 @@ def main():
     ap.add_argument("rdir", nargs="?", default=RES)
     ap.add_argument("--methods", default=None)
     ap.add_argument("--folds", default="0,1,2,3,4")
+    ap.add_argument("--parties", default="clin,derm")
     a = ap.parse_args()
     if a.stage in ("check", "analysis") and not os.path.isdir("/content"):
         os.environ.setdefault("PE_OUT", "/tmp/svfl_out")
     folds = [int(x) for x in a.folds.split(",") if x]
+    parties = tuple(x for x in a.parties.split(",") if x)
     if a.stage == "pilot":
         pilot()
     elif a.stage == "memcheck":
         memcheck()
     elif a.stage == "inductive":
         ms = a.methods.split(",") if a.methods else ["simclr_anchored", "simclr_plain"]
-        run_adapt("inductive", ms, folds)
+        run_adapt("inductive", ms, folds, parties=parties)
     elif a.stage == "transductive":
         ms = a.methods.split(",") if a.methods else ["simclr_anchored"]
-        run_adapt("transductive", ms, folds)
+        run_adapt("transductive", ms, folds, parties=parties)
     elif a.stage == "eval-heads":
         for reg in ("inductive", "transductive"):
             eval_heads(reg)

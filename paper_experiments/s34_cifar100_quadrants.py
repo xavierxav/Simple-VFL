@@ -566,7 +566,7 @@ def _run_lora_one(enc, parties, y, tr, va, te, lr_lora, seed, epochs=EPOCHS, sco
     return m, p, info
 
 
-def run_pilot(encoders):
+def run_pilot(encoders, lrs=(1e-4, 5e-4)):
     from s14_classic import split_val
 
     quads, y, ntr = load_quadrants()
@@ -583,9 +583,9 @@ def run_pilot(encoders):
     sprobs = _load_probs(cache_npz, y[te])
 
     for enc in encoders:
-        for cname, q_keys in (("1q", ["q3"]), ("4q", ["q0", "q1", "q2", "q3"])):
+        for cname, q_keys in (("4q", ["q0", "q1", "q2", "q3"]),):
             parties = [quads[q] for q in q_keys]
-            for lr_l in (1e-4, 5e-4):
+            for lr_l in lrs:
                 rkey = f"{enc}|{cname}|lr{_lr_tag(lr_l)}|s0"
                 if rkey in res["runs"] and rkey in sprobs:
                     continue
@@ -614,7 +614,7 @@ def run_pilot(encoders):
     print("CIFAR100 PILOT SELECTED (val-only):", res["selected"], flush=True)
 
 
-def run_lora_full(encoders, seeds=(0, 1, 2), lr_map=None):
+def run_lora_full(encoders, seeds=(0, 1, 2), lr_map=None, configs=("1q", "4q")):
     from pe_common import fmt, metrics_from_proba
     from s14_classic import split_val
 
@@ -634,10 +634,11 @@ def run_lora_full(encoders, seeds=(0, 1, 2), lr_map=None):
     res = json.load(open(out_json)) if os.path.exists(out_json) else {"encoders": {}}
     preds = _load_probs(out_npz, y[te])
 
+    cfg_pairs = [pair for pair in (("lora_split|1q", ["q3"]), ("lora_split|4q", ["q0", "q1", "q2", "q3"])) if pair[0].split("|")[1] in configs]
     for enc in encoders:
         lr_l = lr_map.get(enc) or pilot_sel.get(enc, {}).get("lr_lora") or 1e-4
         eres = res["encoders"].setdefault(enc, {})
-        for cname, q_keys in (("lora_split|1q", ["q3"]), ("lora_split|4q", ["q0", "q1", "q2", "q3"])):
+        for cname, q_keys in cfg_pairs:
             if eres.get(cname, {}).get("lr_lora") not in (None, lr_l):
                 eres[cname] = {}
             cell = eres.setdefault(cname, {})
@@ -839,33 +840,41 @@ def check():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("stage", choices=["oneupload", "extract", "pilot", "run", "analysis", "check"])
+    ap.add_argument("stage", choices=["oneupload", "extract", "frozen", "pilot", "run", "analysis", "check"])
     ap.add_argument("rdir", nargs="?", default=RES)
     ap.add_argument("--encoders", default=",".join(ENCODERS))
     ap.add_argument("--seeds", default="0,1,2")
     ap.add_argument("--lr-clip", type=float, default=None)
     ap.add_argument("--lr-dino", type=float, default=None)
+    ap.add_argument("--lrs", default="1e-4,5e-4")
+    ap.add_argument("--configs", default="1q,4q")
+    ap.add_argument("--lora-only", action="store_true")
     a = ap.parse_args()
     if a.stage in ("check", "analysis") and not os.path.isdir("/content"):
         os.environ.setdefault("PE_OUT", "/tmp/svfl_out")
     encs = [x for x in a.encoders.split(",") if x]
     seeds = tuple(int(x) for x in a.seeds.split(",") if x)
+    lrs = tuple(float(x) for x in a.lrs.split(",") if x)
+    configs = tuple(x for x in a.configs.split(",") if x)
     if a.stage == "oneupload":
         run_oneupload(encs, seeds=seeds)
     elif a.stage == "extract":
         extract_aug(encs)
-    elif a.stage == "pilot":
-        run_pilot(encs)
-    elif a.stage == "run":
-        run_oneupload(encs, seeds=seeds)
-        extract_aug(encs)
+    elif a.stage == "frozen":
         run_frozen_split(encs, seeds=seeds)
+    elif a.stage == "pilot":
+        run_pilot(encs, lrs=lrs)
+    elif a.stage == "run":
+        if not a.lora_only:
+            run_oneupload(encs, seeds=seeds)
+            extract_aug(encs)
+            run_frozen_split(encs, seeds=seeds)
         lr_map = {}
         if a.lr_clip is not None:
             lr_map["clip_b16"] = a.lr_clip
         if a.lr_dino is not None:
             lr_map["dinov2_b"] = a.lr_dino
-        run_lora_full(encs, seeds=seeds, lr_map=lr_map)
+        run_lora_full(encs, seeds=seeds, lr_map=lr_map, configs=configs)
     elif a.stage == "analysis":
         analysis(a.rdir)
     else:

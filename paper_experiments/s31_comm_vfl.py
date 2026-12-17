@@ -840,27 +840,29 @@ def run_milk_lora_one(
     return m, p, info
 
 
-def lora_milk_pilot():
-    """Fold-0 convergence & stability smoke check with a priori fixed hyperparams (mu=0.01, lr_lora=5e-4); no test scoring."""
+def lora_milk_pilot(mu_grid=(0.01,)):
+    """Fold-0 convergence & stability val-only pilot; preserves cached runs across mu_grid calls."""
     from s11_milk10k import folds, lesions
 
     y = lesions()["dx7"].to_numpy()
     Fo = folds(y)
     milk_groups = os.environ.get("PE_MILK_GROUPS", "lesion")
     folds_hash = hashlib.sha1(b"".join(np.ascontiguousarray(Fo[f][2]).tobytes() for f in range(5))).hexdigest()[:12]
-    rid = _run_id({"pilot": True, "lr_lora": 5e-4, "mu": 0.01, "milk_groups": milk_groups, "folds_hash": folds_hash})
+    rid = _run_id({"pilot": True, "lr_lora": 5e-4, "milk_groups": milk_groups, "folds_hash": folds_hash})
 
     out_json = os.path.join(OUTD, "comm_milk_lora_pilot.json")
     existing = json.load(open(out_json)) if os.path.exists(out_json) else {}
-    if existing.get("run_id") == rid:
+    if existing.get("milk_groups") == milk_groups and existing.get("lr_lora_fixed") == 5e-4:
         res = existing
+        res["run_id"] = rid
     else:
         res = {"run_id": rid, "milk_groups": milk_groups, "lr_lora_fixed": 5e-4, "mu_fixed": 0.01, "runs": {}}
 
-    configs = [
-        ("splitnn_q1_lr5e-4", dict(Q=1, mu=0.0, lr_lora=5e-4)),
-        ("fedpbcd_q5_mu0.01_lr5e-4", dict(Q=5, mu=0.01, lr_lora=5e-4)),
-    ]
+    configs = [("splitnn_q1_lr5e-4", dict(Q=1, mu=0.0, lr_lora=5e-4))]
+    for m_val in mu_grid:
+        tag = f"{m_val:g}"
+        configs.append((f"fedpbcd_q5_mu{tag}_lr5e-4", dict(Q=5, mu=float(m_val), lr_lora=5e-4)))
+
     for name, kw in configs:
         if name in res["runs"]:
             continue
@@ -874,12 +876,26 @@ def lora_milk_pilot():
             flush=True,
         )
 
+    cands = [(k, v) for k, v in res["runs"].items() if k.startswith("fedpbcd_q5_mu")]
+    if cands:
+        best_k, best_v = min(cands, key=lambda kv: kv[1]["best_val_loss"])
+        res["selected_mu"] = float(best_v["mu"])
+        res["selected_key"] = best_k
+        _atomic_json(out_json, res)
+        print(
+            f"PILOT SELECTED MU (val-only): {best_k} mu={res['selected_mu']} "
+            f"val_loss={best_v['best_val_loss']:.4f} val_f1={best_v['val_metrics']['f1']:.2f}",
+            flush=True,
+        )
 
-def lora_milk(fold_ids, mu=None, lr_lora=None):
+
+def lora_milk(fold_ids, mu=None, lr_lora=None, only_variants=None):
     from pe_common import summarize
     from s11_milk10k import folds, lesions
 
-    mu = 0.01 if mu is None else mu
+    if mu is None:
+        pilot_p = os.path.join(OUTD, "comm_milk_lora_pilot.json")
+        mu = json.load(open(pilot_p)).get("selected_mu", 0.01) if os.path.exists(pilot_p) else 0.01
     lr_lora = 5e-4 if lr_lora is None else lr_lora
     y = lesions()["dx7"].to_numpy()
     Fo = folds(y)
@@ -895,6 +911,8 @@ def lora_milk(fold_ids, mu=None, lr_lora=None):
         ("csplit_q4_bi", dict(Q=1, mu=0.0, lr_lora=lr_lora, comp_up="q4", comp_down="q4")),
         ("csplit_q4_bi_q5", dict(Q=5, mu=mu, lr_lora=lr_lora, comp_up="q4", comp_down="q4")),
     ]
+    if only_variants:
+        variants = [(vn, kw) for vn, kw in variants if vn in only_variants]
     for vname, kw in variants:
         rid = _run_id({"variant": vname, "kw": kw, "milk_groups": milk_groups, "folds_hash": folds_hash})
         out_json = os.path.join(OUTD, f"comm_milk_lora_{vname}.json")
@@ -1129,11 +1147,15 @@ def main():
     ap.add_argument("--folds", default="0,1,2,3,4")
     ap.add_argument("--encoders", default="dinov2_g,dinov2_b")
     ap.add_argument("--mu", type=float, default=None)
+    ap.add_argument("--mu-grid", default="0.01")
     ap.add_argument("--lr-lora", type=float, default=None)
+    ap.add_argument("--variants", default=None)
     a = ap.parse_args()
     if a.stage in ("check", "analysis") and not os.path.isdir("/content"):
         os.environ.setdefault("PE_OUT", "/tmp/svfl_out")
     folds = [int(x) for x in a.folds.split(",") if x]
+    mu_grid = tuple(float(x) for x in a.mu_grid.split(",") if x)
+    only_vars = {x for x in a.variants.split(",") if x} if a.variants else None
     if a.stage == "frozen-vb":
         run_frozen_bench("vb", folds)
     elif a.stage == "frozen-ws":
@@ -1142,9 +1164,9 @@ def main():
         for enc in [x for x in a.encoders.split(",") if x]:
             run_frozen_bench(f"milk_{enc}", folds)
     elif a.stage == "lora-milk-pilot":
-        lora_milk_pilot()
+        lora_milk_pilot(mu_grid=mu_grid)
     elif a.stage == "lora-milk":
-        lora_milk(folds, mu=a.mu, lr_lora=a.lr_lora)
+        lora_milk(folds, mu=a.mu, lr_lora=a.lr_lora, only_variants=only_vars)
     elif a.stage == "analysis":
         analysis(a.rdir)
     else:
