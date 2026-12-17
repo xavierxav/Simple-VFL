@@ -1,0 +1,70 @@
+{
+ "tag": "clip_l14_e5",
+ "encoder": "clip_l14",
+ "epochs": 5,
+ "aug_seed": 0,
+ "fold": 4,
+ "seed": 4,
+ "batch_size": 32,
+ "lr_top": 0.001,
+ "messages_train": 1,
+ "bytes_train_aug_upload": 442040320,
+ "bytes_val_clean_upload": 14581760,
+ "bytes_test_inference": 25690112,
+ "bytes_train_val_total": 456622080,
+ "bytes_total_with_test": 482312192,
+ "bytes_per_train_sample": 169244.6553002224,
+ "secs": 3.379974365234375,
+ "log": [
+  {
+   "epoch": 1,
+   "step": 85,
+   "lr": 0.0009914865838957516,
+   "train_loss": 0.5844448844621233,
+   "val_loss": 0.6926910281181335,
+   "secs": 0.6721856594085693,
+   "best": true
+  },
+  {
+   "epoch": 2,
+   "step": 170,
+   "lr": 0.0008013181129203554,
+   "train_loss": 0.2779495993682948,
+   "val_loss": 0.5499059557914734,
+   "secs": 1.3478355407714844,
+   "best": true
+  },
+  {
+   "epoch": 3,
+   "step": 255,
+   "lr": 0.000453868004805068,
+   "train_loss": 0.16566846035890354,
+   "val_loss": 0.5343587398529053,
+   "secs": 2.018836736679077,
+   "best": true
+  },
+  {
+   "epoch": 4,
+   "step": 340,
+   "lr": 0.00013049901940750497,
+   "train_loss": 0.09194312914598421,
+   "val_loss": 0.5808565020561218,
+   "secs": 2.68768048286438
+  },
+  {
+   "epoch": 5,
+   "step": 425,
+   "lr": 4e-09,
+   "train_loss": 0.054334211230189645,
+   "val_loss": 0.5624186992645264,
+   "secs": 3.3699100017547607
+  }
+ ],
+ "metrics": {
+  "acc": 83.03571428571429,
+  "auc": 89.1633366762202,
+  "f1": 64.92139854406712,
+  "bacc": 64.96017013874157
+ },
+ "done": true
+}
