@@ -218,7 +218,10 @@ def build(enc_name, K, n_cls=NCLS, config=None):
                     except (ValueError, TypeError, ImportError):
                         net = CLIPVisionModel.from_pretrained(HF[enc_name])
                 else:
-                    net = AutoModel.from_pretrained(HF[enc_name])
+                    try:
+                        net = AutoModel.from_pretrained(HF[enc_name], attn_implementation="sdpa")
+                    except (ValueError, TypeError, ImportError):
+                        net = AutoModel.from_pretrained(HF[enc_name])
             for p in net.parameters():
                 p.requires_grad_(False)
             attn_qv = [m for m in net.modules() if isinstance(getattr(m, "q_proj", None), nn.Linear) and isinstance(getattr(m, "v_proj", None), nn.Linear)]
@@ -258,6 +261,14 @@ def _embed(model, k, x, chunk):
 
 
 def _step(model, xs, yb, opt, sched, sc):
+    if os.environ.get("PE_NO_RECOMPUTE") == "1":
+        opt.zero_grad(set_to_none=True)
+        with _amp():
+            z = torch.cat([_f32(model.bottoms(x, k)) for k, x in enumerate(xs)], 1)
+            loss = F.cross_entropy(_f32(model.top(z)), yb)
+        sc.scale(loss).backward()
+        skipped = _scaler_step(sc, opt, sched)
+        return float(loss.item()), skipped
     with torch.no_grad(), _amp():
         z = torch.cat([_embed(model, k, x, CHUNK_NG) for k, x in enumerate(xs)], 1)
     z.requires_grad_(True)
@@ -277,7 +288,9 @@ def _step(model, xs, yb, opt, sched, sc):
 
 
 @torch.no_grad()
-def _predict_lora(model, parties, idx, size=(224, 224), bs=128):
+def _predict_lora(model, parties, idx, size=(224, 224), bs=None):
+    if bs is None:
+        bs = int(os.environ.get("PE_EVAL_BS", "128"))
     was = model.training
     model.eval()
     outs = []
@@ -783,26 +796,35 @@ def check():
             def zero_grad(self, set_to_none=True):
                 model.zero_grad(set_to_none=set_to_none)
 
-        _step(model, xs, yb, Nop(), Nop(), NoScale())
         z = torch.cat([ref.bottoms(x, k) for k, x in enumerate(xs)], 1)
         F.cross_entropy(ref.top(z), yb).backward()
-        worst_rel, worst_abs = 0.0, 0.0
-        lora_max = 0.0
-        for (n, p), (_, q) in zip(model.named_parameters(), ref.named_parameters()):
-            if p.requires_grad:
-                assert p.grad is not None and q.grad is not None, (enc_name, n)
-                abs_diff = (p.grad - q.grad).abs().max().item()
-                q_max = q.grad.abs().max().item()
-                worst_abs = max(worst_abs, abs_diff)
-                if n.endswith((".A", ".B")):
-                    lora_max = max(lora_max, q_max)
-                if q_max < 1e-12:
-                    assert abs_diff < 1e-12, (enc_name, n, abs_diff, q_max)
-                else:
-                    worst_rel = max(worst_rel, abs_diff / q_max)
-        assert lora_max > 1e-6, (enc_name, lora_max)
-        print(f"{enc_name:10s} chunked vs plain max rel={worst_rel:.2e} max abs={worst_abs:.2e}")
-        assert worst_rel < 1e-9, (enc_name, worst_rel)
+        prev_nr = os.environ.get("PE_NO_RECOMPUTE")
+        try:
+            for mode_val, mode_name in (("0", "chunked"), ("1", "single-pass")):
+                os.environ["PE_NO_RECOMPUTE"] = mode_val
+                _step(model, xs, yb, Nop(), Nop(), NoScale())
+                worst_rel, worst_abs = 0.0, 0.0
+                lora_max = 0.0
+                for (n, p), (_, q) in zip(model.named_parameters(), ref.named_parameters()):
+                    if p.requires_grad:
+                        assert p.grad is not None and q.grad is not None, (enc_name, mode_name, n)
+                        abs_diff = (p.grad - q.grad).abs().max().item()
+                        q_max = q.grad.abs().max().item()
+                        worst_abs = max(worst_abs, abs_diff)
+                        if n.endswith((".A", ".B")):
+                            lora_max = max(lora_max, q_max)
+                        if q_max < 1e-12:
+                            assert abs_diff < 1e-12, (enc_name, mode_name, n, abs_diff, q_max)
+                        else:
+                            worst_rel = max(worst_rel, abs_diff / q_max)
+                assert lora_max > 1e-6, (enc_name, mode_name, lora_max)
+                print(f"{enc_name:10s} {mode_name:11s} vs plain max rel={worst_rel:.2e} max abs={worst_abs:.2e}")
+                assert worst_rel < 1e-9, (enc_name, mode_name, worst_rel)
+        finally:
+            if prev_nr is None:
+                os.environ.pop("PE_NO_RECOMPUTE", None)
+            else:
+                os.environ["PE_NO_RECOMPUTE"] = prev_nr
 
     # LR formatting & _n_steps check
     assert _lr_tag(1e-4) != _lr_tag(1.5e-4)
