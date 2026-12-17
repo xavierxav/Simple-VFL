@@ -237,12 +237,21 @@ def build(enc_name, K, n_cls=NCLS, config=None):
                     a.query = LoRALinear(a.query, self.cur)
                     a.value = LoRALinear(a.value, self.cur)
             self.net, self.dim = net, net.config.hidden_size
+            self._compiled = None
             self.register_buffer("m", torch.tensor(stats[0], dtype=torch.float32)[None, :, None, None])
             self.register_buffer("s", torch.tensor(stats[1], dtype=torch.float32)[None, :, None, None])
 
+        def enable_compile(self):
+            if self._compiled is None and torch.cuda.is_available():
+                # Stored inside a list so nn.Module does not register duplicate params or _orig_mod state_dict keys.
+                self._compiled = [torch.compile(self.net)]
+
         def forward(self, x, k):
             self.cur[0] = k
-            return self.net(pixel_values=(x - self.m) / self.s).pooler_output
+            px = (x - self.m) / self.s
+            if self._compiled is not None and self.training and x.shape[0] == BS:
+                return self._compiled[0](pixel_values=px).pooler_output
+            return self.net(pixel_values=px).pooler_output
 
     class Net(nn.Module):
         def __init__(self):
@@ -514,6 +523,8 @@ def _run_lora_one(enc, parties, y, tr, va, te, lr_lora, seed, epochs=EPOCHS, sco
     seed_all(seed)
     torch.cuda.reset_peak_memory_stats() if DEV.type == "cuda" else None
     model = build(enc, K, NCLS).to(DEV)
+    if os.environ.get("PE_COMPILE") == "1":
+        model.bottoms.enable_compile()
     spe = _n_steps(len(tr), BS)
     lora_p = [p for p in model.bottoms.parameters() if p.requires_grad]
     groups = [{"params": lora_p, "lr": lr_lora}, {"params": list(model.top.parameters()), "lr": LR_TOP}]
