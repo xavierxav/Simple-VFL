@@ -1,0 +1,119 @@
+{
+ "_milk_groups": "lesion",
+ "simclr_anchored|f0|clin": {
+  "secs": 1115.774992465973,
+  "peak_mem_gb": 4.737099264,
+  "skipped_steps": 0,
+  "logs": [
+   {
+    "epoch": 1,
+    "loss_con": 2.363880432592397,
+    "loss_anc": 4.336167780508266e-05,
+    "secs": 56.64481711387634
+   },
+   {
+    "epoch": 10,
+    "loss_con": 1.2313051639319073,
+    "loss_anc": 0.03512811485403063,
+    "secs": 557.442512512207
+   },
+   {
+    "epoch": 20,
+    "loss_con": 1.185056937256539,
+    "loss_anc": 0.03714637510459538,
+    "secs": 1113.5143201351166
+   }
+  ],
+  "mean_cos_h_h0": 0.9669628143310547,
+  "inter_img_cos_mean": 0.7527608275413513,
+  "inter_img_cos_std": 0.1214231476187706,
+  "adapt_hash": "606c8e41bf"
+ },
+ "simclr_anchored|f0|derm": {
+  "secs": 1115.068195104599,
+  "peak_mem_gb": 4.737463808,
+  "skipped_steps": 0,
+  "logs": [
+   {
+    "epoch": 1,
+    "loss_con": 2.1606292827742095,
+    "loss_anc": 5.101765176126113e-05,
+    "secs": 55.67540764808655
+   },
+   {
+    "epoch": 10,
+    "loss_con": 1.221877115980056,
+    "loss_anc": 0.03858202951782532,
+    "secs": 556.4733381271362
+   },
+   {
+    "epoch": 20,
+    "loss_con": 1.1828163137266048,
+    "loss_anc": 0.03995667605568434,
+    "secs": 1112.834450006485
+   }
+  ],
+  "mean_cos_h_h0": 0.9597280025482178,
+  "inter_img_cos_mean": 0.6032511591911316,
+  "inter_img_cos_std": 0.12805764377117157,
+  "adapt_hash": "606c8e41bf"
+ },
+ "simclr_plain|f0|clin": {
+  "secs": 986.7067744731903,
+  "peak_mem_gb": 4.56980736,
+  "skipped_steps": 0,
+  "logs": [
+   {
+    "epoch": 1,
+    "loss_con": 2.364042217798209,
+    "loss_anc": 0.0,
+    "secs": 49.36750650405884
+   },
+   {
+    "epoch": 10,
+    "loss_con": 1.2072638217122804,
+    "loss_anc": 0.0,
+    "secs": 492.4955561161041
+   },
+   {
+    "epoch": 20,
+    "loss_con": 1.1560564248919791,
+    "loss_anc": 0.0,
+    "secs": 984.4443187713623
+   }
+  ],
+  "mean_cos_h_h0": 0.8261156678199768,
+  "inter_img_cos_mean": 0.7822407484054565,
+  "inter_img_cos_std": 0.09372010082006454,
+  "adapt_hash": "3542015f5c"
+ },
+ "simclr_plain|f0|derm": {
+  "secs": 986.7738091945648,
+  "peak_mem_gb": 4.56980736,
+  "skipped_steps": 0,
+  "logs": [
+   {
+    "epoch": 1,
+    "loss_con": 2.160843672643181,
+    "loss_anc": 0.0,
+    "secs": 49.384578227996826
+   },
+   {
+    "epoch": 10,
+    "loss_con": 1.1836745867899052,
+    "loss_anc": 0.0,
+    "secs": 492.5181317329407
+   },
+   {
+    "epoch": 20,
+    "loss_con": 1.1412360181335275,
+    "loss_anc": 0.0,
+    "secs": 984.515771150589
+   }
+  ],
+  "mean_cos_h_h0": 0.7422826886177063,
+  "inter_img_cos_mean": 0.6733145713806152,
+  "inter_img_cos_std": 0.11352314800024033,
+  "adapt_hash": "3542015f5c"
+ }
+}

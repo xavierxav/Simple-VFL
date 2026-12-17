@@ -1,0 +1,277 @@
+{
+ "run_id": "7dc14bd0b7e9",
+ "milk_groups": "lesion",
+ "lr_lora_fixed": 0.0005,
+ "mu_fixed": 0.01,
+ "runs": {
+  "splitnn_q1_lr5e-4": {
+   "fold": 0,
+   "Q": 1,
+   "mu": 0.0,
+   "lr_lora": 0.0005,
+   "lr_top": 0.001,
+   "comp_up": "fp16",
+   "comp_down": "fp16",
+   "epochs": 10,
+   "steps_total": 500,
+   "rounds_total": 500,
+   "skipped_steps": 0,
+   "messages_seq": 1010,
+   "bytes_train_up": 96583680,
+   "bytes_train_down": 96583680,
+   "bytes_val_up": 32194560,
+   "bytes_per_train_sample": 71680.0,
+   "bytes_test_inference": 0,
+   "secs": 661.5155351161957,
+   "peak_mem_gb": 2.902546432,
+   "best_val_loss": 0.9412553906440735,
+   "val_metrics": {
+    "acc": 66.50763358778626,
+    "auc": 90.75802110374435,
+    "f1": 55.103590972161676,
+    "bacc": 57.443215501159486
+   },
+   "log": [
+    {
+     "epoch": 1,
+     "step": 50,
+     "val_loss": 1.3993698358535767,
+     "val_f1": 42.23007577499801,
+     "val_acc": 48.75954198473282,
+     "rel_emb_drift": 0.0,
+     "messages": 101,
+     "secs": 65.9108054637909,
+     "best": true
+    },
+    {
+     "epoch": 2,
+     "step": 100,
+     "val_loss": 1.0226831436157227,
+     "val_f1": 52.9698810624364,
+     "val_acc": 64.31297709923665,
+     "rel_emb_drift": 0.0,
+     "messages": 202,
+     "secs": 132.2663230895996,
+     "best": true
+    },
+    {
+     "epoch": 3,
+     "step": 150,
+     "val_loss": 0.9412553906440735,
+     "val_f1": 55.103590972161676,
+     "val_acc": 66.50763358778626,
+     "rel_emb_drift": 0.0,
+     "messages": 303,
+     "secs": 198.46704626083374,
+     "best": true
+    },
+    {
+     "epoch": 4,
+     "step": 200,
+     "val_loss": 0.9831914305686951,
+     "val_f1": 55.548720597409115,
+     "val_acc": 68.03435114503816,
+     "rel_emb_drift": 0.0,
+     "messages": 404,
+     "secs": 264.5940148830414
+    },
+    {
+     "epoch": 5,
+     "step": 250,
+     "val_loss": 1.0887329578399658,
+     "val_f1": 55.86114410970991,
+     "val_acc": 66.41221374045801,
+     "rel_emb_drift": 0.0,
+     "messages": 505,
+     "secs": 330.67425298690796
+    },
+    {
+     "epoch": 6,
+     "step": 300,
+     "val_loss": 0.9692354202270508,
+     "val_f1": 60.186923872591436,
+     "val_acc": 72.6145038167939,
+     "rel_emb_drift": 0.0,
+     "messages": 606,
+     "secs": 396.90462350845337
+    },
+    {
+     "epoch": 7,
+     "step": 350,
+     "val_loss": 0.973473846912384,
+     "val_f1": 60.114806025462485,
+     "val_acc": 71.56488549618321,
+     "rel_emb_drift": 0.0,
+     "messages": 707,
+     "secs": 462.95946311950684
+    },
+    {
+     "epoch": 8,
+     "step": 400,
+     "val_loss": 0.9805392026901245,
+     "val_f1": 59.02084053275466,
+     "val_acc": 71.37404580152672,
+     "rel_emb_drift": 0.0,
+     "messages": 808,
+     "secs": 529.1640274524689
+    },
+    {
+     "epoch": 9,
+     "step": 450,
+     "val_loss": 0.9815648198127747,
+     "val_f1": 60.018634910081644,
+     "val_acc": 72.51908396946564,
+     "rel_emb_drift": 0.0,
+     "messages": 909,
+     "secs": 595.3248043060303
+    },
+    {
+     "epoch": 10,
+     "step": 500,
+     "val_loss": 0.9974446892738342,
+     "val_f1": 59.562514817004775,
+     "val_acc": 71.94656488549617,
+     "rel_emb_drift": 0.0,
+     "messages": 1010,
+     "secs": 661.5056595802307
+    }
+   ],
+   "done": true
+  },
+  "fedpbcd_q5_mu0.01_lr5e-4": {
+   "fold": 0,
+   "Q": 5,
+   "mu": 0.01,
+   "lr_lora": 0.0005,
+   "lr_top": 0.001,
+   "comp_up": "fp16",
+   "comp_down": "fp16",
+   "epochs": 10,
+   "steps_total": 500,
+   "rounds_total": 100,
+   "skipped_steps": 0,
+   "messages_seq": 210,
+   "bytes_train_up": 19316736,
+   "bytes_train_down": 19316736,
+   "bytes_val_up": 32194560,
+   "bytes_per_train_sample": 22528.0,
+   "bytes_test_inference": 0,
+   "secs": 545.1886835098267,
+   "peak_mem_gb": 3.144679936,
+   "best_val_loss": 0.9809062480926514,
+   "val_metrics": {
+    "acc": 65.17175572519083,
+    "auc": 89.96996811823873,
+    "f1": 52.93634460723254,
+    "bacc": 58.588408125290506
+   },
+   "log": [
+    {
+     "epoch": 1,
+     "step": 50,
+     "val_loss": 1.5292354822158813,
+     "val_f1": 39.053263060562855,
+     "val_acc": 53.14885496183206,
+     "rel_emb_drift": 0.13023971086367964,
+     "messages": 21,
+     "secs": 55.356706380844116,
+     "best": true
+    },
+    {
+     "epoch": 2,
+     "step": 100,
+     "val_loss": 2.264077663421631,
+     "val_f1": 36.92363298587177,
+     "val_acc": 53.05343511450382,
+     "rel_emb_drift": 0.6576840072870255,
+     "messages": 42,
+     "secs": 110.65025329589844
+    },
+    {
+     "epoch": 3,
+     "step": 150,
+     "val_loss": 2.1728672981262207,
+     "val_f1": 27.553546159730963,
+     "val_acc": 41.12595419847328,
+     "rel_emb_drift": 0.7230052947998047,
+     "messages": 63,
+     "secs": 165.98646235466003
+    },
+    {
+     "epoch": 4,
+     "step": 200,
+     "val_loss": 1.9211454391479492,
+     "val_f1": 25.807100903659112,
+     "val_acc": 32.25190839694657,
+     "rel_emb_drift": 0.6902827590703964,
+     "messages": 84,
+     "secs": 221.29685711860657
+    },
+    {
+     "epoch": 5,
+     "step": 250,
+     "val_loss": 1.6081483364105225,
+     "val_f1": 34.91805995057068,
+     "val_acc": 43.12977099236641,
+     "rel_emb_drift": 0.7175850212574005,
+     "messages": 105,
+     "secs": 272.5231845378876
+    },
+    {
+     "epoch": 6,
+     "step": 300,
+     "val_loss": 1.1619640588760376,
+     "val_f1": 44.681159426608815,
+     "val_acc": 59.44656488549618,
+     "rel_emb_drift": 0.4962837964296341,
+     "messages": 126,
+     "secs": 327.85408878326416,
+     "best": true
+    },
+    {
+     "epoch": 7,
+     "step": 350,
+     "val_loss": 1.0784120559692383,
+     "val_f1": 51.24078017761712,
+     "val_acc": 60.68702290076335,
+     "rel_emb_drift": 0.3590118154883385,
+     "messages": 147,
+     "secs": 383.2249321937561,
+     "best": true
+    },
+    {
+     "epoch": 8,
+     "step": 400,
+     "val_loss": 1.218313217163086,
+     "val_f1": 44.852598015921465,
+     "val_acc": 52.19465648854962,
+     "rel_emb_drift": 0.17094849422574043,
+     "messages": 168,
+     "secs": 438.50850892066956
+    },
+    {
+     "epoch": 9,
+     "step": 450,
+     "val_loss": 0.9809062480926514,
+     "val_f1": 52.93634460723254,
+     "val_acc": 65.17175572519083,
+     "rel_emb_drift": 0.05839966498315334,
+     "messages": 189,
+     "secs": 493.83088731765747,
+     "best": true
+    },
+    {
+     "epoch": 10,
+     "step": 500,
+     "val_loss": 1.0006532669067383,
+     "val_f1": 52.66515206895501,
+     "val_acc": 63.07251908396947,
+     "rel_emb_drift": 0.018082334101200102,
+     "messages": 210,
+     "secs": 545.1791343688965
+    }
+   ],
+   "done": true
+  }
+ }
+}
