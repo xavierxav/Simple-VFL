@@ -244,6 +244,8 @@ def build(enc_name, K, n_cls=NCLS, config=None):
         def enable_compile(self):
             if self._compiled is None and torch.cuda.is_available():
                 # Stored inside a list so nn.Module does not register duplicate params or _orig_mod state_dict keys.
+                if hasattr(torch, "_dynamo"):
+                    torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
                 self._compiled = [torch.compile(self.net)]
 
         def forward(self, x, k):
@@ -586,6 +588,8 @@ def _run_lora_one(enc, parties, y, tr, va, te, lr_lora, seed, epochs=EPOCHS, sco
     if m is not None:
         info["metrics"] = {k: float(v) * 100 for k, v in m.items()}
     del model, opt
+    if os.environ.get("PE_COMPILE") == "1" and hasattr(torch, "_dynamo"):
+        torch._dynamo.reset()
     torch.cuda.empty_cache() if DEV.type == "cuda" else None
     return m, p, info
 
