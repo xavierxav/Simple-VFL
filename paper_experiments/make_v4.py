@@ -280,7 +280,7 @@ for key, b, path, met, label, site in FLROWS:
     fl_lines.append(" & ".join([{"vb": "VertiBench", "ws": "WorldStrat"}[b], label, {"acc": "acc.", "f1": "F1"}[met], sb,
                                 f"${r['mean']:.1f}$ [${r['ci95'][0]:.1f}$, ${r['ci95'][1]:.1f}$]", f"{r['p']:.2f}" if r["p"] >= 0.01 else f"{r['p']:.3f}",
                                 f"{r['wins']}/5"]) + "\\\\")
-fl_lines.append(" & ".join(["MILK10k", "DINOv2-B LoRA split $-$ best upload", "F1", "--",
+fl_lines.append(" & ".join(["MILK10k", "DINOv2-B LoRA split $-$ best frozen upload", "F1", "--",
                             "$\\fzLoraOverBest$ [$\\fzLoraOverBestNBLo$, $\\fzLoraOverBestNBHi$]", "\\fzLoraOverBestNBp", "\\fzLoraOverBestWins/5"]) + "\\\\")
 with open(os.path.join(OUT, "tab_foldlevel.tex"), "w") as f:
     f.write("\n".join(fl_lines) + "\n")

@@ -1,13 +1,14 @@
 """Generate LaTeX macros and compact tables for Scenario 1 additions:
   - Stage 31 (comm_vfl_analysis.json): communication-efficient interactive VFL
   - Stage 32 (vb_site_faug_analysis.json, ws_par_faug_analysis.json): matched frozen-augmented split control
-  - Stage 33 (milk_unsup_analysis.json): local unsupervised DINOv2-B adaptation on MILK10k
-  - Stage 34 (cifar100_comp_analysis.json): complementary-view CIFAR-100 quadrants (PENDING if absent)
+  - Stage 33 (milk_unsup_analysis.json + milk_reg.json + milk_rounds_split.json): local unsupervised DINOv2-B adaptation
+  - Stage 34 (cifar100_comp_analysis.json): complementary-view CIFAR-100 quadrants (PENDING until all 7 cells & 3 seeds exist)
 
 Outputs:
   paper/src/gen/macros_sc1.tex
   paper/src/gen/tab_frozen_aug.tex
-  paper/src/gen/tab_comm_vfl.tex
+  paper/src/gen/tab_comm_vfl_a.tex
+  paper/src/gen/tab_comm_vfl_b.tex
   paper/src/gen/tab_milk_ssl.tex
   paper/src/gen/tab_cifar_comp.tex
 """
@@ -45,7 +46,7 @@ def fmt(val: float, digits: int = 2, signed: bool = False) -> str:
     val = _check_finite(float(val), "fmt")
     if signed:
         return f"{val:+.{digits}f}".replace("-", "$-$")
-    return f"{val:.{digits}f}"
+    return f"{val:.{digits}f}".replace("-", "$-$")
 
 
 def fmt_plain(val: float, digits: int = 2, signed: bool = False) -> str:
@@ -53,25 +54,30 @@ def fmt_plain(val: float, digits: int = 2, signed: bool = False) -> str:
     return f"{val:+.{digits}f}" if signed else f"{val:.{digits}f}"
 
 
-def fmt_p(p: float) -> str:
-    p = _check_finite(float(p), "fmt_p")
+def fmt_p_bare(p: float) -> str:
+    p = _check_finite(float(p), "fmt_p_bare")
     if p < 0.001:
         return "<0.001"
+    if 0.0495 <= p < 0.0505:
+        return f"{p:.4f}"
     return f"{p:.3f}"
+
+
+def fmt_p_op(p: float) -> str:
+    """Math-ready p-value including its relation operator (e.g. '=0.002' or '<0.001')."""
+    p = _check_finite(float(p), "fmt_p_op")
+    if p < 0.001:
+        return "<0.001"
+    return f"={fmt_p_bare(p)}"
+
+
+def fmt_ci(lo: float, hi: float, digits: int = 2) -> str:
+    return f"[{fmt(lo, digits)}, {fmt(hi, digits)}]"
 
 
 def fmt_int(val: float) -> str:
     val = _check_finite(float(val), "fmt_int")
-    s = f"{int(round(val)):,}"
-    return s.replace(",", "{,}")
-
-
-def fmt_kib(nbytes: float) -> str:
-    nbytes = _check_finite(float(nbytes), "fmt_kib")
-    kib = nbytes / 1024.0
-    if kib >= 100:
-        return f"{kib:.0f}"
-    return f"{kib:.1f}"
+    return f"{int(round(val)):,}".replace(",", "{,}")
 
 
 def fmt_bytes_auto(nbytes: float) -> str:
@@ -82,6 +88,14 @@ def fmt_bytes_auto(nbytes: float) -> str:
         kib = nbytes / 1024.0
         return f"{kib:.1f}\\,KiB" if kib < 100 else f"{kib:.0f}\\,KiB"
     return f"{nbytes:.0f}\\,B"
+
+
+def _nb_test(diffs) -> dict:
+    """Corrected resampled t-test (Nadeau & Bengio, 2003) using the repository implementation."""
+    import numpy as np
+    from s33_milk_unsup_adapt import _nb_test as repo_nb_test
+
+    return repo_nb_test(np.asarray(diffs, dtype=float))
 
 
 def macro(lines: list[str], name: str, val: str):
@@ -106,10 +120,8 @@ def main():
     if vb_faug is None or ws_faug is None:
         raise FileNotFoundError("Missing Stage 32 analysis JSONs in paper_results/")
 
-    vm = vb_faug["methods"]
-    vc = vb_faug["comparisons"]
-    wm = ws_faug["methods"]
-    wc = ws_faug["comparisons"]
+    vm, vc = vb_faug["methods"], vb_faug["comparisons"]
+    wm, wc = ws_faug["methods"], ws_faug["comparisons"]
 
     vb_b_up = vm["upload_clip_b16"]["oof_acc"]
     vb_b_fa = vm["faug_clip_b16_e10"]["oof_acc"]
@@ -128,21 +140,15 @@ def main():
     c_vb_l5_up = vc["faug_clip_l14_e5_vs_upload_clip_l14"]["site_bootstrap"]
     c_vb_l5_lo = vc["lora_clip_l14_e5_vs_faug_clip_l14_e5"]
 
-    ws_b_up_acc = wm["upload_clip_b16"]["oof_acc"]
-    ws_b_up_f1 = wm["upload_clip_b16"]["oof_f1"]
-    ws_b_fa_acc = wm["faug_clip_b16"]["oof_acc"]
-    ws_b_fa_f1 = wm["faug_clip_b16"]["oof_f1"]
-    ws_b_lo_acc = wm["lora_clip_b16"]["oof_acc"]
-    ws_b_lo_f1 = wm["lora_clip_b16"]["oof_f1"]
+    ws_b_up_acc, ws_b_up_f1 = wm["upload_clip_b16"]["oof_acc"], wm["upload_clip_b16"]["oof_f1"]
+    ws_b_fa_acc, ws_b_fa_f1 = wm["faug_clip_b16"]["oof_acc"], wm["faug_clip_b16"]["oof_f1"]
+    ws_b_lo_acc, ws_b_lo_f1 = wm["lora_clip_b16"]["oof_acc"], wm["lora_clip_b16"]["oof_f1"]
     c_ws_b_up = wc["faug_clip_b16_vs_upload_clip_b16"]["site_bootstrap"]
     c_ws_b_lo = wc["lora_clip_b16_vs_faug_clip_b16"]
 
-    ws_l_up_acc = wm["upload_clip_l14"]["oof_acc"]
-    ws_l_up_f1 = wm["upload_clip_l14"]["oof_f1"]
-    ws_l_fa_acc = wm["faug_clip_l14"]["oof_acc"]
-    ws_l_fa_f1 = wm["faug_clip_l14"]["oof_f1"]
-    ws_l_lo_acc = wm["lora_clip_l14"]["oof_acc"]
-    ws_l_lo_f1 = wm["lora_clip_l14"]["oof_f1"]
+    ws_l_up_acc, ws_l_up_f1 = wm["upload_clip_l14"]["oof_acc"], wm["upload_clip_l14"]["oof_f1"]
+    ws_l_fa_acc, ws_l_fa_f1 = wm["faug_clip_l14"]["oof_acc"], wm["faug_clip_l14"]["oof_f1"]
+    ws_l_lo_acc, ws_l_lo_f1 = wm["lora_clip_l14"]["oof_acc"], wm["lora_clip_l14"]["oof_f1"]
     c_ws_l_up = wc["faug_clip_l14_vs_upload_clip_l14"]["site_bootstrap"]
     c_ws_l_lo = wc["lora_clip_l14_vs_faug_clip_l14"]
 
@@ -161,7 +167,7 @@ def main():
     macro(macros, "scFaugVbLFiveLoraDelta", fmt_plain(c_vb_l5_lo["site_bootstrap"]["d_acc"], signed=True))
     macro(macros, "scFaugVbLFiveLoraCiLo", fmt_plain(c_vb_l5_lo["site_bootstrap"]["d_acc_ci"][0]))
     macro(macros, "scFaugVbLFiveLoraCiHi", fmt_plain(c_vb_l5_lo["site_bootstrap"]["d_acc_ci"][1]))
-    macro(macros, "scFaugVbLFiveLoraNbP", fmt_p(c_vb_l5_lo["fold_level"]["acc"]["p"]))
+    macro(macros, "scFaugVbLFiveLoraNbPOp", fmt_p_op(c_vb_l5_lo["fold_level"]["acc"]["p"]))
     macro(macros, "scFaugVbMaxVsUpAbs", fmt_plain(max(abs(c_vb_b_up["d_acc"]), abs(c_vb_l10_up["d_acc"]), abs(c_vb_l5_up["d_acc"]))))
 
     macro(macros, "scFaugWsBAcc", fmt_plain(ws_b_fa_acc))
@@ -169,25 +175,27 @@ def main():
     macro(macros, "scFaugWsBVsUpAcc", fmt_plain(c_ws_b_up["d_acc"], signed=True))
     macro(macros, "scFaugWsBLoraDeltaAcc", fmt_plain(c_ws_b_lo["site_bootstrap"]["d_acc"], signed=True))
     macro(macros, "scFaugWsBLoraDeltaFOne", fmt_plain(c_ws_b_lo["site_bootstrap"]["d_f1"], signed=True))
-    macro(macros, "scFaugWsBLoraNbP", fmt_p(c_ws_b_lo["fold_level"]["acc"]["p"]))
+    macro(macros, "scFaugWsBLoraFOneCi", fmt_ci(*c_ws_b_lo["site_bootstrap"]["d_f1_ci"]))
+    macro(macros, "scFaugWsBLoraNbPOp", fmt_p_op(c_ws_b_lo["fold_level"]["acc"]["p"]))
 
     macro(macros, "scFaugWsLAcc", fmt_plain(ws_l_fa_acc))
     macro(macros, "scFaugWsLFOne", fmt_plain(ws_l_fa_f1))
     macro(macros, "scFaugWsLVsUpAcc", fmt_plain(c_ws_l_up["d_acc"], signed=True))
     macro(macros, "scFaugWsLLoraDeltaAcc", fmt_plain(c_ws_l_lo["site_bootstrap"]["d_acc"], signed=True))
     macro(macros, "scFaugWsLLoraDeltaFOne", fmt_plain(c_ws_l_lo["site_bootstrap"]["d_f1"], signed=True))
-    macro(macros, "scFaugWsLLoraNbP", fmt_p(c_ws_l_lo["fold_level"]["acc"]["p"]))
-    macro(macros, "scFaugWsLLoraNbFOneP", fmt_p(c_ws_l_lo["fold_level"]["f1"]["p"]))
+    macro(macros, "scFaugWsLLoraFOneCi", fmt_ci(*c_ws_l_lo["site_bootstrap"]["d_f1_ci"]))
+    macro(macros, "scFaugWsLLoraNbPOp", fmt_p_op(c_ws_l_lo["fold_level"]["acc"]["p"]))
+    macro(macros, "scFaugWsLLoraNbFOnePOp", fmt_p_op(c_ws_l_lo["fold_level"]["f1"]["p"]))
 
     tab_faug = [
-        f"VertiBench (acc.) & CLIP-B (10 ep.) & {fmt(vb_b_up)} & {fmt(vb_b_fa)} & {fmt(vb_b_lo)} & {fmt(c_vb_b_lo['site_bootstrap']['d_acc'], signed=True)} [{fmt(c_vb_b_lo['site_bootstrap']['d_acc_ci'][0])}, {fmt(c_vb_b_lo['site_bootstrap']['d_acc_ci'][1])}] \\\\",
-        f"VertiBench (acc.) & CLIP-L (10 ep.) & {fmt(vb_l_up)} & {fmt(vb_l10_fa)} & {fmt(vb_l10_lo)} & {fmt(c_vb_l10_lo['site_bootstrap']['d_acc'], signed=True)} [{fmt(c_vb_l10_lo['site_bootstrap']['d_acc_ci'][0])}, {fmt(c_vb_l10_lo['site_bootstrap']['d_acc_ci'][1])}] \\\\",
-        f"VertiBench (acc.) & CLIP-L (5 ep., $10^{{-4}}$) & {fmt(vb_l_up)} & {fmt(vb_l5_fa)} & {fmt(vb_l5_lo)} & {fmt(c_vb_l5_lo['site_bootstrap']['d_acc'], signed=True)} [{fmt(c_vb_l5_lo['site_bootstrap']['d_acc_ci'][0])}, {fmt(c_vb_l5_lo['site_bootstrap']['d_acc_ci'][1])}] \\\\",
+        f"VertiBench (acc.) & CLIP-B (10 ep.) & {fmt(vb_b_up)} & {fmt(vb_b_fa)} & {fmt(vb_b_lo)} & {fmt(c_vb_b_lo['site_bootstrap']['d_acc'], signed=True)} {fmt_ci(*c_vb_b_lo['site_bootstrap']['d_acc_ci'])} \\\\",
+        f"VertiBench (acc.) & CLIP-L (10 ep.) & {fmt(vb_l_up)} & {fmt(vb_l10_fa)} & {fmt(vb_l10_lo)} & {fmt(c_vb_l10_lo['site_bootstrap']['d_acc'], signed=True)} {fmt_ci(*c_vb_l10_lo['site_bootstrap']['d_acc_ci'])} \\\\",
+        f"VertiBench (acc.) & CLIP-L (5 ep., $10^{{-4}}$) & {fmt(vb_l_up)} & {fmt(vb_l5_fa)} & {fmt(vb_l5_lo)} & {fmt(c_vb_l5_lo['site_bootstrap']['d_acc'], signed=True)} {fmt_ci(*c_vb_l5_lo['site_bootstrap']['d_acc_ci'])} \\\\",
         r"\midrule",
-        f"WorldStrat (acc.) & CLIP-B (10 ep.) & {fmt(ws_b_up_acc)} & {fmt(ws_b_fa_acc)} & {fmt(ws_b_lo_acc)} & {fmt(c_ws_b_lo['site_bootstrap']['d_acc'], signed=True)} [{fmt(c_ws_b_lo['site_bootstrap']['d_acc_ci'][0])}, {fmt(c_ws_b_lo['site_bootstrap']['d_acc_ci'][1])}] \\\\",
-        f"WorldStrat (F1) & CLIP-B (10 ep.) & {fmt(ws_b_up_f1)} & {fmt(ws_b_fa_f1)} & {fmt(ws_b_lo_f1)} & {fmt(c_ws_b_lo['site_bootstrap']['d_f1'], signed=True)} [{fmt(c_ws_b_lo['site_bootstrap']['d_f1_ci'][0])}, {fmt(c_ws_b_lo['site_bootstrap']['d_f1_ci'][1])}] \\\\",
-        f"WorldStrat (acc.) & CLIP-L (10 ep.) & {fmt(ws_l_up_acc)} & {fmt(ws_l_fa_acc)} & {fmt(ws_l_lo_acc)} & {fmt(c_ws_l_lo['site_bootstrap']['d_acc'], signed=True)} [{fmt(c_ws_l_lo['site_bootstrap']['d_acc_ci'][0])}, {fmt(c_ws_l_lo['site_bootstrap']['d_acc_ci'][1])}] \\\\",
-        f"WorldStrat (F1) & CLIP-L (10 ep.) & {fmt(ws_l_up_f1)} & {fmt(ws_l_fa_f1)} & {fmt(ws_l_lo_f1)} & {fmt(c_ws_l_lo['site_bootstrap']['d_f1'], signed=True)} [{fmt(c_ws_l_lo['site_bootstrap']['d_f1_ci'][0])}, {fmt(c_ws_l_lo['site_bootstrap']['d_f1_ci'][1])}] \\\\",
+        f"WorldStrat (acc.) & CLIP-B (10 ep.) & {fmt(ws_b_up_acc)} & {fmt(ws_b_fa_acc)} & {fmt(ws_b_lo_acc)} & {fmt(c_ws_b_lo['site_bootstrap']['d_acc'], signed=True)} {fmt_ci(*c_ws_b_lo['site_bootstrap']['d_acc_ci'])} \\\\",
+        f"WorldStrat (F1) & CLIP-B (10 ep.) & {fmt(ws_b_up_f1)} & {fmt(ws_b_fa_f1)} & {fmt(ws_b_lo_f1)} & {fmt(c_ws_b_lo['site_bootstrap']['d_f1'], signed=True)} {fmt_ci(*c_ws_b_lo['site_bootstrap']['d_f1_ci'])} \\\\",
+        f"WorldStrat (acc.) & CLIP-L (10 ep.) & {fmt(ws_l_up_acc)} & {fmt(ws_l_fa_acc)} & {fmt(ws_l_lo_acc)} & {fmt(c_ws_l_lo['site_bootstrap']['d_acc'], signed=True)} {fmt_ci(*c_ws_l_lo['site_bootstrap']['d_acc_ci'])} \\\\",
+        f"WorldStrat (F1) & CLIP-L (10 ep.) & {fmt(ws_l_up_f1)} & {fmt(ws_l_fa_f1)} & {fmt(ws_l_lo_f1)} & {fmt(c_ws_l_lo['site_bootstrap']['d_f1'], signed=True)} {fmt_ci(*c_ws_l_lo['site_bootstrap']['d_f1_ci'])} \\\\",
     ]
     write_text("tab_frozen_aug.tex", "\n".join(tab_faug))
 
@@ -196,49 +204,35 @@ def main():
     if comm is None:
         raise FileNotFoundError("Missing comm_vfl_analysis.json")
 
-    ml = comm["milk_lora"]
-    fr = comm["frozen"]
-
-    sp = ml["splitnn_q1"]
-    pb2 = ml["fedpbcd_q2"]
-    pb5 = ml["fedpbcd_q5"]
-    cq4u = ml["csplit_q4_up"]
-    ct10u = ml["csplit_top10_up"]
-    cq4b = ml["csplit_q4_bi"]
-    cq4b5 = ml["csplit_q4_bi_q5"]
+    ml, fr = comm["milk_lora"], comm["frozen"]
+    sp, pb2, pb5 = ml["splitnn_q1"], ml["fedpbcd_q2"], ml["fedpbcd_q5"]
+    cq4u, ct10u, cq4b, cq4b5 = ml["csplit_q4_up"], ml["csplit_top10_up"], ml["csplit_q4_bi"], ml["csplit_q4_bi_q5"]
 
     ratio_bi = sp["bytes_per_train_sample"] / cq4b["bytes_per_train_sample"]
     ratio_bi_q5 = sp["bytes_per_train_sample"] / cq4b5["bytes_per_train_sample"]
 
     for tag, rec in [
-        ("Sp", sp),
-        ("PbTwo", pb2),
-        ("PbFive", pb5),
-        ("CqUp", cq4u),
-        ("CtUp", ct10u),
-        ("CqBi", cq4b),
-        ("CqBiFive", cq4b5),
+        ("Sp", sp), ("PbTwo", pb2), ("PbFive", pb5),
+        ("CqUp", cq4u), ("CtUp", ct10u), ("CqBi", cq4b), ("CqBiFive", cq4b5),
     ]:
         macro(macros, f"scCommMl{tag}FOne", fmt_plain(rec["f1"]))
         macro(macros, f"scCommMl{tag}Sd", fmt_plain(rec["f1_std"]))
         macro(macros, f"scCommMl{tag}Acc", fmt_plain(rec["acc"]))
         macro(macros, f"scCommMl{tag}Msgs", fmt_int(rec["messages_seq"]))
-        macro(macros, f"scCommMl{tag}KiB", fmt_kib(rec["bytes_per_train_sample"]))
+        macro(macros, f"scCommMl{tag}KiB", f"{rec['bytes_per_train_sample'] / 1024.0:.1f}")
 
     macro(macros, "scCommMlBiRatio", fmt_plain(ratio_bi, 1))
     macro(macros, "scCommMlBiFiveRatio", fmt_plain(ratio_bi_q5, 1))
     macro(macros, "scCommMlPbTwoVsUp", fmt_plain(pb2["vs_one_upload_f1"]["mean"], signed=True))
-    macro(macros, "scCommMlPbTwoVsUpP", fmt_p(pb2["vs_one_upload_f1"]["p"]))
+    macro(macros, "scCommMlPbTwoVsUpPOp", fmt_p_op(pb2["vs_one_upload_f1"]["p"]))
     macro(macros, "scCommMlPbTwoVsSp", fmt_plain(pb2["vs_splitnn_q1_f1"]["mean"], signed=True))
-    macro(macros, "scCommMlPbTwoVsSpP", fmt_p(pb2["vs_splitnn_q1_f1"]["p"]))
+    macro(macros, "scCommMlPbTwoVsSpPOp", fmt_p_op(pb2["vs_splitnn_q1_f1"]["p"]))
     macro(macros, "scCommMlCqBiVsSp", fmt_plain(cq4b["vs_splitnn_q1_f1"]["mean"], signed=True))
     macro(macros, "scCommMlPbFiveVsSp", fmt_plain(pb5["vs_splitnn_q1_f1"]["mean"], signed=True))
     macro(macros, "scCommMlCqBiFiveVsSp", fmt_plain(cq4b5["vs_splitnn_q1_f1"]["mean"], signed=True))
 
-    # Frozen summary macros
     macro(macros, "scCommFrVbSpAcc", fmt_plain(fr["vb"]["splitnn_q1"]["acc"]))
     macro(macros, "scCommFrVbBiFiveAcc", fmt_plain(fr["vb"]["csplit_q4_bi_q5"]["acc"]))
-    macro(macros, "scCommFrVbBiFiveKiB", fmt_kib(fr["vb"]["csplit_q4_bi_q5"]["bytes_total_with_sync"]))
     macro(macros, "scCommFrWsPbFiveFOne", fmt_plain(fr["ws"]["fedpbcd_q5"]["f1"]))
     macro(macros, "scCommFrWsSpFOne", fmt_plain(fr["ws"]["splitnn_q1"]["f1"]))
     macro(macros, "scCommFrWsBiFiveFOne", fmt_plain(fr["ws"]["csplit_q4_bi_q5"]["f1"]))
@@ -247,7 +241,6 @@ def main():
     macro(macros, "scCommFrMilkGSpFOne", fmt_plain(fr["milk_dinov2_g"]["splitnn_q1"]["f1"]))
     macro(macros, "scCommFrMilkGRatio", fmt_plain(fr["milk_dinov2_g"]["splitnn_q1"]["bytes_total_with_sync"] / fr["milk_dinov2_g"]["csplit_q4_bi_q5"]["bytes_total_with_sync"], 0))
 
-    # Build Panel A (MILK10k LoRA) & Panel B (frozen bottleneck)
     ml_rows = [
         ("SplitNN ($Q{=}1$, fp16)", sp, True),
         ("FedPBCD ($Q{=}2$, $\\mu{=}0.1$)", pb2, False),
@@ -257,38 +250,39 @@ def main():
         ("C-Split (q4 bi., $Q{=}1$)", cq4b, False),
         ("C-Split (q4 bi., $Q{=}5$, $\\mu{=}0.1$)", cq4b5, False),
     ]
-    tab_comm = [r"\multicolumn{6}{@{}l}{\emph{Panel A: MILK10k LoRA DINOv2-B (5 folds; bytes per training sample)}}\\[1pt]"]
+    tab_comm_a = []
     for label, r, is_ref in ml_rows:
         d_str = "--" if is_ref else fmt(r["vs_splitnn_q1_f1"]["mean"], signed=True)
-        tab_comm.append(
+        tab_comm_a.append(
             f"{label} & {fmt_int(r['messages_seq'])} & {fmt_bytes_auto(r['bytes_per_train_sample'])} & "
             f"{fmt(r['f1'])}$\\pm${fmt(r['f1_std'])} & {fmt(r['acc'])} & {d_str} \\\\"
         )
-    tab_comm.append(r"\midrule")
-    tab_comm.append(r"\multicolumn{6}{@{}l}{\emph{Panel B: Frozen-feature bottleneck (mean over 5 folds; metric: VB acc., WS/MILK macro F1)}}\\[1pt]")
+    write_text("tab_comm_vfl_a.tex", "\n".join(tab_comm_a))
+
+    tab_comm_b = []
     fr_labels = [
         ("Central bottleneck ($1$ msg)", "central_bottleneck"),
         ("SplitNN ($Q{=}1$)", "splitnn_q1"),
         ("FedPBCD ($Q{=}5$)", "fedpbcd_q5"),
-        ("C-VFL (q4, $Q{=}5$)", "cvfl_q4_q5"),
+        ("C-VFL (q4, $Q{=}5$, shared labels)", "cvfl_q4_q5"),
         ("C-Split (q4 bi., $Q{=}1$)", "csplit_q4_bi_q1"),
         ("C-Split (q4 bi., $Q{=}5$)", "csplit_q4_bi_q5"),
     ]
     for label, key in fr_labels:
-        r_vb = fr["vb"][key]
-        r_ws = fr["ws"][key]
-        r_mg = fr["milk_dinov2_g"][key]
-        r_mb = fr["milk_dinov2_b"][key]
-        tab_comm.append(
+        r_vb, r_ws = fr["vb"][key], fr["ws"][key]
+        r_mg, r_mb = fr["milk_dinov2_g"][key], fr["milk_dinov2_b"][key]
+        tab_comm_b.append(
             f"{label} & {fmt_int(r_mg['messages_seq'])} & {fmt_bytes_auto(r_mg['bytes_total_with_sync'])} & "
             f"{fmt(r_vb['acc'])} & {fmt(r_ws['f1'])} & {fmt(r_mg['f1'])} / {fmt(r_mb['f1'])} \\\\"
         )
-    write_text("tab_comm_vfl.tex", "\n".join(tab_comm))
+    write_text("tab_comm_vfl_b.tex", "\n".join(tab_comm_b))
 
     # ------------------------------------------------------------------ Stage 33: MILK10k local unsupervised adaptation
     mu = load("milk_unsup_analysis.json")
-    if mu is None:
-        raise FileNotFoundError("Missing milk_unsup_analysis.json")
+    mr = load("milk_reg.json")
+    mrs = load("milk_rounds_split.json")
+    if mu is None or mr is None or mrs is None:
+        raise FileNotFoundError("Missing Stage 33/reference JSONs (milk_unsup_analysis, milk_reg, milk_rounds_split)")
 
     ind_p8 = mu["inductive"]["simclr_plain"]["clin+derm|8view|late"]
     ind_p1 = mu["inductive"]["simclr_plain"]["clin+derm|1view|late"]
@@ -302,11 +296,21 @@ def main():
     c_a8 = mu["comparisons"]["inductive|simclr_anchored|clin+derm|8view|late"]
     c_ta8 = mu["comparisons"]["transductive|simclr_anchored|clin+derm|8view|late"]
 
-    # Gap recovery = (plain_ssl - frozen) / (lora - frozen)
+    frz_ref = mr["dinov2_b"]["late fusion (weight on val)|views mean"]
+    frz_ref_f1, frz_ref_sd, frz_ref_auc = float(frz_ref["f1"]), float(frz_ref["f1_std"]), float(frz_ref["auc"])
+
+    lora_f1s = [float(mrs[str(i)]["final"]["f1"]) for i in range(5)]
+    lora_aucs = [float(mrs[str(i)]["final"]["auc"]) for i in range(5)]
+    lora_msgs = int(round(sum(mrs[str(i)]["messages_total"] for i in range(5)) / 5))
+    lora_ref_f1 = sum(lora_f1s) / 5.0
+    lora_ref_sd = math.sqrt(sum((x - lora_ref_f1) ** 2 for x in lora_f1s) / 4.0)
+    lora_ref_auc = sum(lora_aucs) / 5.0
+    # Compute paired NB p-value of Stage 27 LoRA vs frozen 8-view late directly from fold arrays
+    fz_f1s = [a - b for a, b in zip(ind_p8["f1s"], c_p8["vs_frozen_8v_late"]["per_fold"])]
+    lo_vs_fz = _nb_test([a - b for a, b in zip(lora_f1s, fz_f1s)])
+
     gap_frz_to_lora = c_p8["vs_frozen_8v_late"]["mean"] - c_p8["vs_lora_split"]["mean"]
     rec_pct = 100.0 * c_p8["vs_frozen_8v_late"]["mean"] / gap_frz_to_lora
-    frz_ref_f1 = ind_p8["f1"] - c_p8["vs_frozen_8v_late"]["mean"]
-    lora_ref_f1 = ind_p8["f1"] - c_p8["vs_lora_split"]["mean"]
 
     macro(macros, "scSslPlainFOne", fmt_plain(ind_p8["f1"]))
     macro(macros, "scSslPlainFOneSd", fmt_plain(ind_p8["f1_std"]))
@@ -314,69 +318,80 @@ def main():
     macro(macros, "scSslPlainAcc", fmt_plain(ind_p8["acc"]))
     macro(macros, "scSslPlainVsFrz", fmt_plain(c_p8["vs_frozen_8v_late"]["mean"], signed=True))
     macro(macros, "scSslPlainVsFrzWins", str(c_p8["vs_frozen_8v_late"]["wins"]))
-    macro(macros, "scSslPlainVsFrzP", fmt_p(c_p8["vs_frozen_8v_late"]["p"]))
+    macro(macros, "scSslPlainVsFrzPOp", fmt_p_op(c_p8["vs_frozen_8v_late"]["p"]))
     macro(macros, "scSslPlainVsLora", fmt_plain(c_p8["vs_lora_split"]["mean"], signed=True))
-    macro(macros, "scSslPlainVsLoraP", fmt_p(c_p8["vs_lora_split"]["p"]))
+    macro(macros, "scSslPlainVsLoraCi", fmt_ci(*c_p8["vs_lora_split"]["ci95"]))
+    macro(macros, "scSslPlainVsLoraWins", str(c_p8["vs_lora_split"]["wins"]))
+    macro(macros, "scSslPlainVsLoraPOp", fmt_p_op(c_p8["vs_lora_split"]["p"]))
     macro(macros, "scSslPlainRecoveryPct", fmt_plain(rec_pct, 0))
     macro(macros, "scSslPlainOneViewFOne", fmt_plain(ind_p1["f1"]))
     macro(macros, "scSslPlainOneViewVsFrz", fmt_plain(c_p1["vs_frozen_8v_late"]["mean"], signed=True))
-    macro(macros, "scSslPlainOneViewVsFrzP", fmt_p(c_p1["vs_frozen_8v_late"]["p"]))
+    macro(macros, "scSslPlainOneViewVsFrzPOp", fmt_p_op(c_p1["vs_frozen_8v_late"]["p"]))
     macro(macros, "scSslPlainCatFOne", fmt_plain(ind_p8c["f1"]))
 
     macro(macros, "scSslAnchFOne", fmt_plain(ind_a8["f1"]))
     macro(macros, "scSslAnchFOneSd", fmt_plain(ind_a8["f1_std"]))
     macro(macros, "scSslAnchVsFrz", fmt_plain(c_a8["vs_frozen_8v_late"]["mean"], signed=True))
     macro(macros, "scSslAnchVsFrzWins", str(c_a8["vs_frozen_8v_late"]["wins"]))
-    macro(macros, "scSslAnchVsFrzP", fmt_p(c_a8["vs_frozen_8v_late"]["p"]))
+    macro(macros, "scSslAnchVsFrzPOp", fmt_p_op(c_a8["vs_frozen_8v_late"]["p"]))
     macro(macros, "scSslAnchVsLora", fmt_plain(c_a8["vs_lora_split"]["mean"], signed=True))
-    macro(macros, "scSslAnchVsLoraP", fmt_p(c_a8["vs_lora_split"]["p"]))
+    macro(macros, "scSslAnchVsLoraPOp", fmt_p_op(c_a8["vs_lora_split"]["p"]))
 
     macro(macros, "scSslTransFOne", fmt_plain(trn_a8["f1"]))
     macro(macros, "scSslTransFOneSd", fmt_plain(trn_a8["f1_std"]))
     macro(macros, "scSslTransVsFrz", fmt_plain(c_ta8["vs_frozen_8v_late"]["mean"], signed=True))
-    macro(macros, "scSslTransVsFrzP", fmt_p(c_ta8["vs_frozen_8v_late"]["p"]))
+    macro(macros, "scSslTransVsFrzPOp", fmt_p_op(c_ta8["vs_frozen_8v_late"]["p"]))
     macro(macros, "scSslFrzRefFOne", fmt_plain(frz_ref_f1))
     macro(macros, "scSslLoraRefFOne", fmt_plain(lora_ref_f1))
+    macro(macros, "scSslLoraRefVsFrzPOp", fmt_p_op(lo_vs_fz["p"]))
 
     tab_ssl = [
-        f"Frozen DINOv2-B (8-view, late) & 1 & {fmt(frz_ref_f1)} & -- & ref. \\\\",
-        f"Inductive SimCLR, anchored (8-view, late) & 1 & {fmt(ind_a8['f1'])}$\\pm${fmt(ind_a8['f1_std'])} & {fmt(ind_a8['auc'])} & {fmt(c_a8['vs_frozen_8v_late']['mean'], signed=True)} ({fmt_p(c_a8['vs_frozen_8v_late']['p'])}) \\\\",
-        f"Transductive SimCLR, anchored (8-view, late) & 1 & {fmt(trn_a8['f1'])}$\\pm${fmt(trn_a8['f1_std'])} & {fmt(trn_a8['auc'])} & {fmt(c_ta8['vs_frozen_8v_late']['mean'], signed=True)} ({fmt_p(c_ta8['vs_frozen_8v_late']['p'])}) \\\\",
-        f"Inductive SimCLR, plain (8-view, concat.) & 1 & {fmt(ind_p8c['f1'])}$\\pm${fmt(ind_p8c['f1_std'])} & {fmt(ind_p8c['auc'])} & {fmt(c_p8c['vs_frozen_8v_late']['mean'], signed=True)} ({fmt_p(c_p8c['vs_frozen_8v_late']['p'])}) \\\\",
-        f"Inductive SimCLR, plain (1-view, late) & 1 & {fmt(ind_p1['f1'])}$\\pm${fmt(ind_p1['f1_std'])} & {fmt(ind_p1['auc'])} & {fmt(c_p1['vs_frozen_8v_late']['mean'], signed=True)} ({fmt_p(c_p1['vs_frozen_8v_late']['p'])}) \\\\",
-        f"Inductive SimCLR, plain (8-view, late) & 1 & {fmt(ind_p8['f1'])}$\\pm${fmt(ind_p8['f1_std'])} & {fmt(ind_p8['auc'])} & {fmt(c_p8['vs_frozen_8v_late']['mean'], signed=True)} ({fmt_p(c_p8['vs_frozen_8v_late']['p'])}) \\\\",
+        f"Frozen DINOv2-B (8-view, late) & 1 & {fmt(frz_ref_f1)}$\\pm${fmt(frz_ref_sd)} & {fmt(frz_ref_auc)} & ref. \\\\",
+        f"Inductive SimCLR, anchored (8-view, late; primary) & 1 & {fmt(ind_a8['f1'])}$\\pm${fmt(ind_a8['f1_std'])} & {fmt(ind_a8['auc'])} & {fmt(c_a8['vs_frozen_8v_late']['mean'], signed=True)} (${fmt_p_bare(c_a8['vs_frozen_8v_late']['p'])}$) \\\\",
+        f"Transductive SimCLR, anchored (8-view, late) & 1 & {fmt(trn_a8['f1'])}$\\pm${fmt(trn_a8['f1_std'])} & {fmt(trn_a8['auc'])} & {fmt(c_ta8['vs_frozen_8v_late']['mean'], signed=True)} (${fmt_p_bare(c_ta8['vs_frozen_8v_late']['p'])}$) \\\\",
+        f"Inductive SimCLR, plain (8-view, concat.; ablation) & 1 & {fmt(ind_p8c['f1'])}$\\pm${fmt(ind_p8c['f1_std'])} & {fmt(ind_p8c['auc'])} & {fmt(c_p8c['vs_frozen_8v_late']['mean'], signed=True)} (${fmt_p_bare(c_p8c['vs_frozen_8v_late']['p'])}$) \\\\",
+        f"Inductive SimCLR, plain (1-view, late; ablation) & 1 & {fmt(ind_p1['f1'])}$\\pm${fmt(ind_p1['f1_std'])} & {fmt(ind_p1['auc'])} & {fmt(c_p1['vs_frozen_8v_late']['mean'], signed=True)} (${fmt_p_bare(c_p1['vs_frozen_8v_late']['p'])}$) \\\\",
+        f"Inductive SimCLR, plain (8-view, late; ablation) & 1 & {fmt(ind_p8['f1'])}$\\pm${fmt(ind_p8['f1_std'])} & {fmt(ind_p8['auc'])} & {fmt(c_p8['vs_frozen_8v_late']['mean'], signed=True)} (${fmt_p_bare(c_p8['vs_frozen_8v_late']['p'])}$) \\\\",
         r"\midrule",
-        f"Supervised LoRA split (DINOv2-B) & 1{r'{,}'}010 & {fmt(lora_ref_f1)} & -- & {fmt(-c_p8['vs_lora_split']['mean'] + c_p8['vs_frozen_8v_late']['mean'], signed=True)} \\\\",
+        f"Supervised LoRA split (DINOv2-B, Stage 27) & {fmt_int(lora_msgs)} & {fmt(lora_ref_f1)}$\\pm${fmt(lora_ref_sd)} & {fmt(lora_ref_auc)} & {fmt(lo_vs_fz['mean'], signed=True)} (${fmt_p_bare(lo_vs_fz['p'])}$) \\\\",
     ]
     write_text("tab_milk_ssl.tex", "\n".join(tab_ssl))
 
     # ------------------------------------------------------------------ Stage 34: CIFAR-100 quadrants (complementary views)
     c100 = load("cifar100_comp_analysis.json")
+    req_cells = ("oneupload|full", "oneupload|1q", "oneupload|4q", "frozen_split|1q", "frozen_split|4q", "lora_split|1q", "lora_split|4q")
     encs = [("clip_b16", "Clip", "CLIP-B/16"), ("dinov2_b", "Dino", "DINOv2-B/14")]
     tab_c100: list[str] = []
 
     for enc_key, tag, label in encs:
         ed = c100.get("encoders", {}).get(enc_key) if c100 else None
-        if not ed or not ed.get("cells") or not ed.get("contrasts"):
+        cells = ed.get("cells", {}) if ed else {}
+        ct = ed.get("contrasts", {}) if ed else {}
+        complete = bool(
+            ed
+            and all(k in cells for k in req_cells)
+            and ct.get("seeds") == [0, 1, 2]
+            and all(k in ct for k in ("comp_gain_frozen", "comp_gain_lora", "adapt_gain_1q", "adapt_gain_4q", "interaction_delta"))
+        )
+        if not complete:
             for m in ("Full", "OneQ", "FourQ", "FrzOneQ", "FrzFourQ", "LoraOneQ", "LoraFourQ", "CompFrz", "CompLora", "AdaptOneQ", "AdaptFourQ", "Inter", "InterSd"):
                 macro(macros, f"scComp{tag}{m}", PENDING)
-            tab_c100.append(f"{label} & {PENDING} & {PENDING} & {PENDING} & {PENDING} & {PENDING} & {PENDING} \\\\")
+            tab_c100.append(f"{label} & {PENDING} & {PENDING} & {PENDING} & {PENDING} & {PENDING} \\\\")
             continue
-
-        cells = ed["cells"]
-        ct = ed["contrasts"]
 
         def cacc(ck: str) -> tuple[float, float]:
             rec = cells[ck]
-            return float(rec["acc"]), float(rec.get("acc_std", 0.0))
+            return float(rec["acc"]), float(rec["acc_std"])
 
-        full_m, _ = cacc("oneupload|full")
+        full_m, full_s = cacc("oneupload|full")
         u1_m, u1_s = cacc("oneupload|1q")
         u4_m, u4_s = cacc("oneupload|4q")
         f1_m, f1_s = cacc("frozen_split|1q")
         f4_m, f4_s = cacc("frozen_split|4q")
         l1_m, l1_s = cacc("lora_split|1q")
         l4_m, l4_s = cacc("lora_split|4q")
+        inter_m = float(ct["interaction_delta"]["mean"])
+        inter_s = float(ct["interaction_delta"]["std"])
 
         macro(macros, f"scComp{tag}Full", fmt_plain(full_m))
         macro(macros, f"scComp{tag}OneQ", fmt_plain(u1_m))
@@ -389,15 +404,17 @@ def main():
         macro(macros, f"scComp{tag}CompLora", fmt_plain(ct["comp_gain_lora"]["mean"], signed=True))
         macro(macros, f"scComp{tag}AdaptOneQ", fmt_plain(ct["adapt_gain_1q"]["mean"], signed=True))
         macro(macros, f"scComp{tag}AdaptFourQ", fmt_plain(ct["adapt_gain_4q"]["mean"], signed=True))
-        macro(macros, f"scComp{tag}Inter", fmt_plain(ct["interaction_delta"]["mean"], signed=True))
-        macro(macros, f"scComp{tag}InterSd", fmt_plain(ct["interaction_delta"].get("std", 0.0)))
+        macro(macros, f"scComp{tag}Inter", fmt_plain(inter_m, signed=True))
+        macro(macros, f"scComp{tag}InterSd", fmt_plain(inter_s))
 
         tab_c100.append(
-            f"{label} & {fmt(u1_m)}$\\pm${fmt(u1_s)} / {fmt(u4_m)}$\\pm${fmt(u4_s)} & "
-            f"{fmt(f1_m)}$\\pm${fmt(f1_s)} / {fmt(f4_m)}$\\pm${fmt(f4_s)} & "
-            f"{fmt(l1_m)}$\\pm${fmt(l1_s)} / {fmt(l4_m)}$\\pm${fmt(l4_s)} & "
-            f"{fmt(full_m)} & {fmt(ct['comp_gain_frozen']['mean'], signed=True)} / {fmt(ct['comp_gain_lora']['mean'], signed=True)} & "
-            f"{fmt(ct['interaction_delta']['mean'], signed=True)}$\\pm${fmt(ct['interaction_delta'].get('std', 0.0))} \\\\"
+            f"{label} (1q) & {fmt(u1_m)}$\\pm${fmt(u1_s)} & {fmt(f1_m)}$\\pm${fmt(f1_s)} & "
+            f"{fmt(l1_m)}$\\pm${fmt(l1_s)} & -- & -- \\\\"
+        )
+        tab_c100.append(
+            f"{label} (4q) & {fmt(u4_m)}$\\pm${fmt(u4_s)} & {fmt(f4_m)}$\\pm${fmt(f4_s)} & "
+            f"{fmt(l4_m)}$\\pm${fmt(l4_s)} & {fmt(full_m)}$\\pm${fmt(full_s)} & "
+            f"{fmt(inter_m, signed=True)}$\\pm${fmt(inter_s)} \\\\"
         )
 
     write_text("tab_cifar_comp.tex", "\n".join(tab_c100))
