@@ -162,6 +162,7 @@ def main():
     macro(macros, "scFaugVbLFiveLoraCiLo", fmt_plain(c_vb_l5_lo["site_bootstrap"]["d_acc_ci"][0]))
     macro(macros, "scFaugVbLFiveLoraCiHi", fmt_plain(c_vb_l5_lo["site_bootstrap"]["d_acc_ci"][1]))
     macro(macros, "scFaugVbLFiveLoraNbP", fmt_p(c_vb_l5_lo["fold_level"]["acc"]["p"]))
+    macro(macros, "scFaugVbMaxVsUpAbs", fmt_plain(max(abs(c_vb_b_up["d_acc"]), abs(c_vb_l10_up["d_acc"]), abs(c_vb_l5_up["d_acc"]))))
 
     macro(macros, "scFaugWsBAcc", fmt_plain(ws_b_fa_acc))
     macro(macros, "scFaugWsBFOne", fmt_plain(ws_b_fa_f1))
@@ -260,7 +261,7 @@ def main():
     for label, r, is_ref in ml_rows:
         d_str = "--" if is_ref else fmt(r["vs_splitnn_q1_f1"]["mean"], signed=True)
         tab_comm.append(
-            f"{label} & {fmt_int(r['messages_seq'])} & {fmt_kib(r['bytes_per_train_sample'])} & "
+            f"{label} & {fmt_int(r['messages_seq'])} & {fmt_bytes_auto(r['bytes_per_train_sample'])} & "
             f"{fmt(r['f1'])}$\\pm${fmt(r['f1_std'])} & {fmt(r['acc'])} & {d_str} \\\\"
         )
     tab_comm.append(r"\midrule")
