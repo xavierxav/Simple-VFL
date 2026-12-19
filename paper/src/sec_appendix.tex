@@ -448,12 +448,90 @@ Transform & Dim. & Acc. (\%) & 0 & 10 & 100 & 1{,}000 & 3{,}142\\
 
 \FloatBarrier
 
+\section{Additional baselines, controls and complementary views}\label{app:sc1}
+
+This appendix documents four follow-up experiments that isolate recipe effects, benchmark communication-efficient interactive VFL, test local unsupervised adaptation before one upload, and probe strongly complementary views.
+
+\paragraph{Matched frozen-augmented split control (VertiBench and WorldStrat).}
+Because the split-learning recipe uses random resized crops, flips and a one-cycle schedule that differ from one-upload clean feature extraction, we run the exact same training recipe with the ViT bottoms frozen (no LoRA updates). Table~\ref{tab:faug} compares one upload, frozen-augmented split learning, and LoRA split learning on the same five site-grouped folds. On VertiBench, frozen-augmented bottoms stay within 0.11 accuracy points of one upload; on WorldStrat, they sit slightly below one upload ($\scFaugWsBVsUpAcc$ points for CLIP-B, $\scFaugWsLVsUpAcc$ for CLIP-L), separating the recipe effect from the adaptation gain.
+
+\begin{table}[tbp]
+\caption{Matched frozen-augmented split control on the site-grouped folds of VertiBench and WorldStrat (out-of-fold metrics in \%; $\Delta$: paired difference LoRA split $-$ frozen-augmented split with 95\,\% site-bootstrap interval).}\label{tab:faug}
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}llrrrc@{}}
+\toprule
+Benchmark (metric) & Encoder (recipe) & One upload & Frz.\ aug. & LoRA split & $\Delta$ LoRA $-$ frz.\ aug.\\
+\midrule
+\inputtab{gen/tab_frozen_aug.tex}
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\paragraph{Communication-efficient interactive VFL.}
+We evaluate local-update training (FedBCD~\cite{liu2022fedbcd} with proximal term $\mu$ keeping local parameters anchored between synchronisations, denoted FedPBCD) and activation/gradient compression (stochastic 4-bit quantisation and top-10\,\% sparsification with error feedback, C-VFL~\cite{castiglia2022cvfl} and C-Split) on both MILK10k LoRA DINOv2-B and the frozen-feature bottleneck across all three benchmarks (Table~\ref{tab:commvfl}). On MILK10k LoRA, $\mu{=}0.1$ was selected on validation loss in a pilot before running all five folds. Bytes count all party--server traffic per training sample over the full run; for frozen bottlenecks, Panel~B reports the MILK10k DINOv2-g byte and message counts alongside scores on all four benchmarks.
+
+\begin{table}[tbp]
+\caption{Communication-efficient interactive VFL (means over 5 folds). Panel~A: MILK10k LoRA DINOv2-B ($\Delta$: macro-F1 difference vs.\ SplitNN $Q{=}1$). Panel~B: frozen-feature bottleneck (VB: VertiBench accuracy; WS: WorldStrat macro F1; MILK10k: DINOv2-g / DINOv2-B macro F1; messages and bytes shown for MILK10k DINOv2-g).}\label{tab:commvfl}
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Method & Msgs & Bytes/s & \multicolumn{3}{c@{}}{Panel A: F1 / Acc. / $\Delta$ \;|\; Panel B: VB / WS / MILK-g,b}\\
+\midrule
+\inputtab{gen/tab_comm_vfl.tex}
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\paragraph{Local unsupervised adaptation on MILK10k.}
+Each image party adapts its own DINOv2-B encoder (LoRA rank 16 on query/value projections) on its own photographs without labels or server communication using SimCLR~\cite{chen2020simclr}, either strictly inductively (training-fold images only) or transductively (all unlabelled images including test), with or without an anchoring penalty toward the frozen features. After adaptation, each party uploads features once for late-fusion or concatenation head training (1-view or 8-view rotation/flip averaging). Table~\ref{tab:milkssl} reports five-fold macro F1, AUC and paired difference versus frozen DINOv2-B (corrected resampled $t$-test~\cite{nadeau2003inference}). Plain inductive SimCLR recovers about \scSslPlainRecoveryPct\,\% of the supervised LoRA split-learning gain in one message.
+
+\begin{table}[tbp]
+\caption{Local unsupervised DINOv2-B adaptation before one upload on MILK10k (5 lesion folds; $\Delta$: paired macro-F1 difference vs.\ frozen 8-view late fusion, with corrected resampled $t$-test $p$-value).}\label{tab:milkssl}
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & Msgs & Macro F1 (\%) & AUC (\%) & $\Delta$ vs.\ frz. ($p$)\\
+\midrule
+\inputtab{gen/tab_milk_ssl.tex}
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\paragraph{Strongly complementary views (CIFAR-100 quadrants).}
+As a controlled test where parties hold complementary pieces of the same image ($K{=}4$ non-overlapping quadrants resized to $224{\times}224$), we run a $2{\times}3$ design crossing one quadrant (1q) versus all four quadrants (4q) with one upload, frozen split learning and LoRA split learning (3 seeds, learning rate selected strictly on validation loss in a 2-LR pilot), for both CLIP-B/16 and DINOv2-B/14 (Table~\ref{tab:cifarcomp}). The interaction contrast $\Delta=(\text{LoRA}_{4\text{q}}-\text{Frz}_{4\text{q}})-(\text{LoRA}_{1\text{q}}-\text{Frz}_{1\text{q}})$ tests whether adaptation gains amplify when views are strongly complementary.
+
+\begin{table}[tbp]
+\caption{CIFAR-100 $K{=}4$ quadrants complementary-view control (test accuracy \%, mean$\pm$sd over 3 seeds). Columns show 1q / 4q accuracy per protocol, full-image one-upload reference, complementarity gain (4q$-$1q) for frozen / LoRA split, and the adaptation$\times$complementarity interaction $\Delta$.}\label{tab:cifarcomp}
+\centering\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Encoder & One upload & Frozen split & LoRA split & Full & 4q$-$1q (Frz/LoRA) & Interaction $\Delta$\\
+\midrule
+\inputtab{gen/tab_cifar_comp.tex}
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\FloatBarrier
+
 \section{Reproducibility}\label{app:repro}
 
 This appendix lists the code, data, compute and training details behind every result of the paper.
 
 \paragraph{Code, data and compute.}
-All code, configurations, raw result files and the scripts that generate every table, figure and quoted number from them are in the accompanying repository\footnote{\url{https://github.com/xavierxav/Simple-VFL}, directories \texttt{paper\_experiments} and \texttt{paper\_results}.}. All data sets are public and used under their terms; MILK10k is distributed without patient identifiers, and we collected no new data. Each frozen head trains in seconds to minutes on one GPU; the whole study, including the end-to-end baselines, the image augmentation and the WorldStrat feature extraction, used about 110 Google Colab compute units on L4 and A100 GPUs.
+All code, configurations, raw result files and the scripts that generate every table, figure and quoted number from them are in the accompanying repository\footnote{\url{https://github.com/xavierxav/Simple-VFL}, directories \texttt{paper\_experiments} and \texttt{paper\_results}.}. All data sets are public and used under their terms; MILK10k is distributed without patient identifiers, and we collected no new data. Each frozen head trains in seconds to minutes on one GPU; the experiments were executed on Google Colab (L4 and A100 GPUs) and Kaggle (T4 GPUs) instances.
 
 \paragraph{Encoders and features.}
 All encoders are used through their pooled output token at their native 224\,px input: DINOv2 ViT-S/B/L/g~\cite{oquab2024dinov2}, CLIP ViT-B/16 and ViT-L/14~\cite{radford2021clip}, SigLIP ViT-B/16~\cite{zhai2023siglip}, a supervised ImageNet ResNet-50 and a randomly initialised ViT-B; SSL4EO-S12 ViT-S/16~\cite{wang2023ssl4eo} on all 13 Sentinel-2 bands; BiomedCLIP~\cite{zhang2023biomedclip} and MONET~\cite{kim2024monet} for MILK10k. Satellite images are standardised per band with statistics of the released data (on WorldStrat, estimated on 200 random areas of all folds, without labels) and fed as RGB or as false-colour composites (B8-B4-B3, B12-B8A-B4) to expose the infrared bands to RGB encoders; the SPOT image is encoded at its own pixel count (1050, 518, 266 and 168\,px for 1.5, 3, 6 and 10\,m). Natural images use each model's own normalisation. Features are extracted once in half precision; a party holding several images of an entity (revisits, views) averages their features.
