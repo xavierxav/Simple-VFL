@@ -62,3 +62,6 @@ paper/src/main.out
 paper/src/main.pdf
 paper/src/main.fdb_latexmk
 paper/src/main.fls
+
+# Autonomous job watcher runtime state
+.oc-watch/
