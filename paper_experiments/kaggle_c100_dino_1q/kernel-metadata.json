@@ -1,0 +1,16 @@
+{
+  "id": "xavierdesprez/simple-vfl-c100-dino-1q",
+  "title": "Simple-VFL C100 dino 1q",
+  "code_file": "c100_dino_1q_kernel.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "model_sources": [],
+  "machine_shape": "NvidiaTeslaT4"
+}
