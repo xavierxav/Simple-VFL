@@ -1,6 +1,6 @@
 \section{Natural Benchmarks for Image VFL}\label{sec:setup}
 
-In real VFL each party holds a complete observation of an entity, made with its own sensor, device or date: the parties may be redundant, like satellite revisits, or complementary, like two photographs of a lesion, and the question is what each view adds. Pieces of one image or renderings of one object do not have this property. We therefore use three benchmarks whose parties see the same entity through different sensors, dates or devices (Table~\ref{tab:bench}): VertiBench Satellite, which we reproduce and audit; a two-sensor variant derived from the same WorldStrat source; and MILK10k, which we bring to VFL. Within each benchmark, every method of Sec.~\ref{sec:method} that we run uses the same folds; Table~\ref{tab:samefolds} marks the few not run.
+In real VFL each party holds a complete observation of an entity, made with its own sensor, device or date: the parties may be redundant, like satellite revisits, or complementary, like two photographs of a lesion, and the question is what each view adds. Pieces of one image or renderings of one object do not have this property. We therefore curate, from existing datasets, three benchmarks whose parties see the same entity through different sensors, dates or devices (Table~\ref{tab:bench}): VertiBench Satellite, which we reproduce and audit; a two-sensor variant derived from the same WorldStrat source; and MILK10k, which we bring to VFL. Within each benchmark, every method of Sec.~\ref{sec:method} that we run uses the same folds; Table~\ref{tab:samefolds} marks the few not run.
 
 \begin{table}[t]
 \caption{The benchmarks. $K$: parties; $N$: aligned entities; $C$: classes. Details: App.~\ref{app:vb}, \ref{app:milk} and~\ref{app:ws}; split CIFAR and ModelNet40 in App.~\ref{app:classic}.}\label{tab:bench}
@@ -25,6 +25,27 @@ VertiBench Satellite is built from WorldStrat~\cite{cornebise2022worldstrat} are
 
 \paragraph{MILK10k: two photographs of the same lesion.}
 MILK10k~\cite{milk10k} pairs, for \milkN{} skin lesions, a clinical close-up taken with an ordinary camera (party~A) and a dermoscopic image taken with a dermatoscope (party~B), with patient metadata (optional party~C) and a confirmed diagnosis (7 classes). To our knowledge it has not been used for VFL, yet it is a natural case: the two photographs come from different devices, as a general practitioner and a dermatologist would hold them, each is informative alone, and they complement each other: with late fusion, the two parties together reach \mfGLate\,\% macro F1, against \mfGDerm\,\% for the dermoscopy alone (DINOv2-g). The complementarity is bounded: the two parties are wrong together on \mfGBoth\,\% of the lesions, against \mfGIndep\,\% if their errors were independent (App.~\ref{app:milk}). The release has no patient identifier, so the five stratified folds are drawn over lesions, and lesions of one patient may fall on both sides. As a sensitivity check, not a bound, we also group the folds by the only patient attributes released, age, sex and skin tone (164 groups). With 40 to 61 lesions of the two rarest classes per test fold, macro F1 is the metric.
+
+\paragraph{How complementary are the parties?}
+We measure complementarity as the gain of all parties over one, with frozen features and one upload (Table~\ref{tab:complementarity}). On the natural benchmarks it is a few points at most; on CIFAR-100 cut into quadrants (Sec.~\ref{sec:cifar}), it is about twenty. The four rows differ in encoder, metric and reference party, so the table contrasts orders of magnitude, not a controlled comparison.
+
+\begin{table}[t]
+\caption{Complementarity: score of one party and of all parties, frozen features, one upload. VertiBench: DINOv2-g, official split, mean over the 16 single parties. WorldStrat: CLIP-L, single party chosen on validation data in each fold. MILK10k: DINOv2-B, late fusion, dermoscopic party alone. CIFAR-100: four quadrants against the bottom-right one, test accuracy, 3 seeds.}\label{tab:complementarity}
+\centering\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+Benchmark & Metric (\%) & One party & All parties & Gain\\
+\midrule
+VertiBench Satellite ($K{=}16$) & accuracy & \soloMean & \partiesKAll & $+\cmpVb$\\
+WorldStrat, two sensors & IPCC macro F1 & \wpBestSingleFOne & \wpClipLFOne & $+\cmpWs$\\
+MILK10k & macro F1 & \rdFrozenDermB & \fzViewsB & $+\rdSecondFrozen$\\
+\midrule
+CIFAR-100 quadrants, CLIP-B/16 (synthetic) & accuracy & \scCompClipOneQ & \scCompClipFourQ & $\scCompClipCompUp$\\
+CIFAR-100 quadrants, DINOv2-B/14 (synthetic) & accuracy & \scCompDinoOneQ & \scCompDinoFourQ & $\scCompDinoCompUp$\\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \paragraph{Protocol.}
 \emph{Encoders}~\cite{oquab2024dinov2,radford2021clip,zhai2023siglip,wang2023ssl4eo,zhang2023biomedclip,kim2024monet} take 224\,px RGB input, 13 bands for the satellite-pretrained SSL4EO-S12 (list in App.~\ref{app:vb}). CLIP ViT-L/14 is the main satellite encoder (most accurate alone, with a public decoder); DINOv2 ViT-g/14 serves for compression, missing parties and MILK10k; split learning with ViT-B bottoms is compared with the same ViT-B frozen. \emph{Statistics:} on VertiBench's official split, mean\,$\pm$\,std over five seeds on the fixed test set (three for ViT split learning, the ImageNet-initialised recipe and the SplitNN re-run); to compare two methods on the same test images, we average each one's predictions over three seeds and apply an exact McNemar test with a paired bootstrap interval, then a Holm correction, which tightens the threshold of each test so that all the comparisons together keep a 5\,\% risk of a false positive. On the grouped folds, each method gives one out-of-fold prediction per entity, and we compare two methods by the mean paired difference with a 95\,\% interval from a bootstrap that resamples sites (10{,}000 draws). This interval holds the trained models fixed: it covers the sampling of test sites, not the variance of training, and only the one-upload head is averaged over seeds (five), the other methods having one run per fold. For the comparisons that carry a claim, we therefore also test the five per-fold differences, each from a separate training run, with the corrected resampled $t$-test~\cite{nadeau2003inference}, which accounts for the overlap of their training sets (Table~\ref{tab:foldlevel}); with five folds it has little power. One upload is \emph{non-inferior} to split learning if the lower bound of the interval is above $-1$ accuracy point, about twice the seed standard deviation of the reproduced SplitNN, or $-2$ macro-F1 points on WorldStrat, whose primary metric is macro F1 computed on the out-of-fold predictions and varies more than accuracy across folds; both margins are set in the analysis code committed before the first result (App.~\ref{app:repro}). On MILK10k: five lesion folds, paired by fold, with the same corrected test.

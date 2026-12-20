@@ -368,7 +368,7 @@ def main():
         f"Inductive SimCLR, plain (1-view, late; ablation) & 1 & {fmt(ind_p1['f1'])}$\\pm${fmt(ind_p1['f1_std'])} & {fmt(ind_p1['auc'])} & {fmt(c_p1['vs_frozen_8v_late']['mean'], signed=True)} (${fmt_p_bare(c_p1['vs_frozen_8v_late']['p'])}$) \\\\",
         f"Inductive SimCLR, plain (8-view, late; ablation) & 1 & {fmt(ind_p8['f1'])}$\\pm${fmt(ind_p8['f1_std'])} & {fmt(ind_p8['auc'])} & {fmt(c_p8['vs_frozen_8v_late']['mean'], signed=True)} (${fmt_p_bare(c_p8['vs_frozen_8v_late']['p'])}$) \\\\",
         r"\midrule",
-        f"Supervised LoRA split (DINOv2-B, Stage 27) & {fmt_int(lora_msgs)} & {fmt(lora_ref_f1)}$\\pm${fmt(lora_ref_sd)} & {fmt(lora_ref_auc)} & {fmt(lo_vs_fz['mean'], signed=True)} (${fmt_p_bare(lo_vs_fz['p'])}$) \\\\",
+        f"Supervised LoRA split (DINOv2-B) & {fmt_int(lora_msgs)} & {fmt(lora_ref_f1)}$\\pm${fmt(lora_ref_sd)} & {fmt(lora_ref_auc)} & {fmt(lo_vs_fz['mean'], signed=True)} (${fmt_p_bare(lo_vs_fz['p'])}$) \\\\",
     ]
     write_text("tab_milk_ssl.tex", "\n".join(tab_ssl))
 
@@ -389,7 +389,7 @@ def main():
             and all(k in ct for k in ("comp_gain_frozen", "comp_gain_lora", "adapt_gain_1q", "adapt_gain_4q", "interaction_delta"))
         )
         if not complete:
-            for m in ("Full", "OneQ", "FourQ", "FrzOneQ", "FrzFourQ", "LoraOneQ", "LoraFourQ", "CompFrz", "CompLora", "AdaptOneQ", "AdaptFourQ", "Inter", "InterSd", "RecipeOneQ", "RecipeFourQ"):
+            for m in ("CompUp", "Full", "OneQ", "FourQ", "FrzOneQ", "FrzFourQ", "LoraOneQ", "LoraFourQ", "CompFrz", "CompLora", "AdaptOneQ", "AdaptFourQ", "Inter", "InterSd", "RecipeOneQ", "RecipeFourQ"):
                 macro(macros, f"scComp{tag}{m}", PENDING)
             tab_c100.append(f"{label} & {PENDING} & {PENDING} & {PENDING} & {PENDING} & {PENDING} \\\\")
             continue
@@ -416,6 +416,7 @@ def main():
         macro(macros, f"scComp{tag}LoraOneQ", fmt_plain(l1_m))
         macro(macros, f"scComp{tag}LoraFourQ", fmt_plain(l4_m))
         macro(macros, f"scComp{tag}CompFrz", fmt_plain(ct["comp_gain_frozen"]["mean"], signed=True))
+        macro(macros, f"scComp{tag}CompUp", fmt_plain(u4_m - u1_m, signed=True))
         macro(macros, f"scComp{tag}CompLora", fmt_plain(ct["comp_gain_lora"]["mean"], signed=True))
         macro(macros, f"scComp{tag}AdaptOneQ", fmt_plain(ct["adapt_gain_1q"]["mean"], signed=True))
         macro(macros, f"scComp{tag}AdaptFourQ", fmt_plain(ct["adapt_gain_4q"]["mean"], signed=True))
