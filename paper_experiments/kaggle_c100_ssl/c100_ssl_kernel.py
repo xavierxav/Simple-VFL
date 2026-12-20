@@ -13,7 +13,7 @@ import sys
 import time
 
 BR = "claude/simple-vfl-paper-publication-qx73nw"
-PIN_SHA = "__PIN__"
+PIN_SHA = "ced4ba803a1c3d28dc3e54c576c4d570e6d4cc72"
 REPO = "/tmp/repo"
 OUT, LOGS = "/kaggle/working/results", "/kaggle/working/logs"
 CACHE = "/kaggle/working/ssl_cache"  # adapted features survive the session (not matched by the download pattern)
