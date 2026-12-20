@@ -30,7 +30,7 @@ MILK10k~\cite{milk10k} pairs, for \milkN{} skin lesions, a clinical close-up tak
 We measure complementarity as the gain of all parties over one, with frozen features and one upload (Table~\ref{tab:complementarity}). On the natural benchmarks it is a few points at most; on CIFAR-100 cut into quadrants (Sec.~\ref{sec:cifar}), it is about twenty. The four rows differ in encoder, metric and reference party, so the table contrasts orders of magnitude, not a controlled comparison.
 
 \begin{table}[t]
-\caption{Complementarity: score of one party and of all parties, frozen features, one upload. VertiBench: DINOv2-g, official split, mean over the 16 single parties. WorldStrat: CLIP-L, single party chosen on validation data in each fold. MILK10k: DINOv2-B, late fusion, dermoscopic party alone. CIFAR-100: four quadrants against the bottom-right one, test accuracy, 3 seeds.}\label{tab:complementarity}
+\caption{Complementarity: score of one party and of all parties, frozen features, one upload. VertiBench: DINOv2-g, official split, mean over the 16 single parties. WorldStrat: CLIP-L, single party chosen on validation data in each fold (always taking the Sentinel-2 party gives \wpStwoFOne\,\%, slightly above both parties). MILK10k: DINOv2-B, late fusion, dermoscopic party alone. CIFAR-100: four quadrants against the bottom-right one, test accuracy, 3 seeds.}\label{tab:complementarity}
 \centering\scriptsize
 \setlength{\tabcolsep}{4pt}
 \begin{tabular}{@{}llrrr@{}}
