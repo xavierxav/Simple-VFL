@@ -146,10 +146,10 @@ for one, tag in (("derm", "Derm"), ("clin", "Clin")):  # one image party adaptin
 
 
 def nb_p(d):
-    """Corrected resampled t-test (Nadeau & Bengio, 2003) for k-fold differences: training+validation sets overlap by (k-2)/(k-1)."""
+    """Corrected resampled t-test (Nadeau & Bengio, 2003) for k-fold differences: test/training ratio 1/(k-2) (one test, one validation, k-2 training folds)."""
     from scipy import stats
     k = len(d)
-    se = np.std(d, ddof=1) * np.sqrt(1 / k + 1 / (k - 1))
+    se = np.std(d, ddof=1) * np.sqrt(1 / k + 1 / (k - 2))  # n_test/n_train = 1/(k-2)
     return float(2 * stats.t.sf(abs(np.mean(d)) / se, k - 1))
 
 
@@ -260,7 +260,7 @@ FLROWS = [  # (macro key, benchmark, json path, metric, label, site-bootstrap ma
     ("VbClipSn", "vb", "upload_clip_l14_vs_splitnn", "acc", "One upload (CLIP-L) $-$ SplitNN", ("sfClipDelta", "sfClipLo", "sfClipHi")),
     ("VbPrimSn", "vb", "upload_64B_vs_splitnn", "acc", "64-byte upload $-$ SplitNN", ("sfPrimDelta", "sfPrimLo", "sfPrimHi")),
     ("VbLoraLUp", "vb", "lora_l14_vs_upload_clip_l14", "acc", "CLIP-L LoRA split $-$ one upload (CLIP-L)", ("sxLoraLVsUp", "sxLoraLVsUpLo", "sxLoraLVsUpHi")),
-    ("VbLoraLrUp", "vb", "lora_l14_lr1e-4_vs_upload_clip_l14", "acc", "\\quad lower rate (App.~\\ref{app:repro})", ("sxLoraLrVsUp", "sxLoraLrVsUpLo", "sxLoraLrVsUpHi")),
+    ("VbLoraLrUp", "vb", "lora_l14_lr1e-4_vs_upload_clip_l14", "acc", "\\quad lower rate (App.~\\ref{app:details})", ("sxLoraLrVsUp", "sxLoraLrVsUpLo", "sxLoraLrVsUpHi")),
     ("WsClipVb", "ws", "upload_clip_l14_vs_split_vb", "f1", "One upload (CLIP-L) $-$ SplitNN, VB recipe", ("wpClipLDFOne", "wpClipLDFOneLo", "wpClipLDFOneHi")),
     ("WsClipVbAcc", "ws", "upload_clip_l14_vs_split_vb", "acc", "\\quad same, accuracy", ("wpClipLDAcc", "wpClipLDAccLo", "wpClipLDAccHi")),
     ("WsLgUp", "ws", "logits_clip_l14_vs_upload_clip_l14", "f1", "Logit heads $-$ one upload (CLIP-L)", ("wpLogitsVsUpFOne", "wpLogitsVsUpFOneLo", "wpLogitsVsUpFOneHi")),
@@ -280,7 +280,7 @@ for key, b, path, met, label, site in FLROWS:
     fl_lines.append(" & ".join([{"vb": "VertiBench", "ws": "WorldStrat"}[b], label, {"acc": "acc.", "f1": "F1"}[met], sb,
                                 f"${r['mean']:.1f}$ [${r['ci95'][0]:.1f}$, ${r['ci95'][1]:.1f}$]", f"{r['p']:.2f}" if r["p"] >= 0.01 else f"{r['p']:.3f}",
                                 f"{r['wins']}/5"]) + "\\\\")
-fl_lines.append(" & ".join(["MILK10k", "DINOv2-B LoRA split $-$ best frozen upload", "F1", "--",
+fl_lines.append(" & ".join(["MILK10k", "DINOv2-B LoRA split $-$ best single-encoder frozen upload (DINOv2-g)", "F1", "--",
                             "$\\fzLoraOverBest$ [$\\fzLoraOverBestNBLo$, $\\fzLoraOverBestNBHi$]", "\\fzLoraOverBestNBp", "\\fzLoraOverBestWins/5"]) + "\\\\")
 with open(os.path.join(OUT, "tab_foldlevel.tex"), "w") as f:
     f.write("\n".join(fl_lines) + "\n")

@@ -337,12 +337,43 @@ def main():
     macro(macros, "scSslPlainSecondWins", str(sec["wins"]))
     macro(macros, "scSslPlainSecondPOp", fmt_p_op(sec["p"]))
     macro(macros, "scSslLoraRefVsFrz", fmt_plain(lo_vs_fz["mean"], signed=True))
-    # sensitivity of the corrected resampled t-test to its training/test ratio: 1/3 (validation fold counted out of training)
+    # MILK10k rows of the fold-level table (tab:foldlevel), and a Holm correction over all its rows
+    def _fl_cells(r):
+        pv = f"{r['p']:.2f}" if r["p"] >= 0.01 else f"{r['p']:.3f}"
+        return f"${r['mean']:.1f}$ [${r['ci95'][0]:.1f}$, ${r['ci95'][1]:.1f}$]", pv, f"{r['wins']}/5"
+    milk_rows = [
+        ("DINOv2-B LoRA split $-$ frozen upload (DINOv2-B)", lo_vs_fz),
+        ("Local SimCLR, anchored (pre-specified) $-$ frozen upload", c_a8["vs_frozen_8v_late"]),
+        ("Local SimCLR, unanchored (exploratory) $-$ frozen upload", c_p8["vs_frozen_8v_late"]),
+        ("\\quad same $-$ DINOv2-B LoRA split", c_p8["vs_lora_split"]),
+        ("Second photograph, after local SimCLR (unanchored)", sec),
+    ]
+    write_text("tab_foldlevel_milk.tex", "\n".join(
+        " & ".join(["MILK10k", lab, "F1", "--", *_fl_cells(r)]) + "\\\\" for lab, r in milk_rows))
+    fl = load("fold_level_tests.json")
+    fam = [fl[b][k][m]["p"] for b, k, m in (
+        ("vb", "upload_clip_l14_vs_splitnn", "acc"), ("vb", "upload_64B_vs_splitnn", "acc"),
+        ("vb", "lora_l14_vs_upload_clip_l14", "acc"), ("vb", "lora_l14_lr1e-4_vs_upload_clip_l14", "acc"),
+        ("ws", "upload_clip_l14_vs_split_vb", "f1"), ("ws", "upload_clip_l14_vs_split_vb", "acc"),
+        ("ws", "logits_clip_l14_vs_upload_clip_l14", "f1"), ("ws", "lora_l14_vs_upload_clip_l14", "f1"))]
+    msp, mrg_g = load("milk_split.json"), mr["dinov2_g"]["late fusion (fixed 0.5)|views mean"]
+    fam.append(_nb_test([a - b for a, b in zip(msp["dinov2_b_lora"]["f1s"], mrg_g["f1s"])])["p"])  # LoRA - best frozen
+    fam += [r["p"] for _, r in milk_rows]
+    order = sorted(range(len(fam)), key=lambda i: fam[i])
+    surv = []
+    for rank, i in enumerate(order):  # Holm step-down at 5 %
+        if fam[i] > 0.05 / (len(fam) - rank):
+            break
+        surv.append(i)
+    macro(macros, "holmFlN", str(len(fam)))
+    macro(macros, "holmFlSurvive", str(len(surv)))
+    print("Holm over tab:foldlevel:", len(surv), "of", len(fam), "survive; p =", sorted(round(x, 4) for x in fam))
+    # sensitivity of the corrected resampled t-test to its test/training ratio: 1/4 (validation fold counted as training)
     from scipy import stats as _st
     import numpy as _np
     _d = _np.asarray(c_a8["vs_frozen_8v_late"]["per_fold"], dtype=float)
-    _se = _d.std(ddof=1) * math.sqrt(1.0 / len(_d) + 1.0 / 3.0)
-    macro(macros, "scSslAnchVsFrzPThirdOp", fmt_p_op(float(2 * _st.t.sf(abs(_d.mean() / _se), len(_d) - 1))))
+    _se = _d.std(ddof=1) * math.sqrt(1.0 / len(_d) + 1.0 / (len(_d) - 1))
+    macro(macros, "scSslAnchVsFrzPQuarterOp", fmt_p_op(float(2 * _st.t.sf(abs(_d.mean() / _se), len(_d) - 1))))
     macro(macros, "scSslPlainVsLoraPOp", fmt_p_op(c_p8["vs_lora_split"]["p"]))
     macro(macros, "scSslPlainRecoveryPct", fmt_plain(rec_pct, 0))
     macro(macros, "scSslPlainOneViewFOne", fmt_plain(ind_p1["f1"]))

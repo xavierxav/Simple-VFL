@@ -494,10 +494,10 @@ if msplit or milk:
         macro("fzLoraOverBest", f1(d.mean()))
         macro("fzLoraOverBestSd", f1(d.std(ddof=1)))
         macro("fzLoraOverBestWins", str(int((d > 0).sum())))
-        # the 5 runs share 3/4 of their training+validation lesions: corrected resampled t-test (Nadeau & Bengio, 2003)
+        # test/training ratio 1/3 (one test, one validation, three training folds): corrected resampled t-test (Nadeau & Bengio, 2003)
         from scipy import stats
         k = len(d)
-        se = d.std(ddof=1) * np.sqrt(1 / k + 1 / (k - 1))
+        se = d.std(ddof=1) * np.sqrt(1 / k + 1 / (k - 2))  # n_test/n_train = 1/(k-2): one test, one validation, k-2 training folds
         h = stats.t.ppf(0.975, k - 1) * se
         macro("fzLoraOverBestNBp", f"{2 * stats.t.sf(abs(d.mean()) / se, k - 1):.2f}")
         macro("fzLoraOverBestNBLo", f1(d.mean() - h))

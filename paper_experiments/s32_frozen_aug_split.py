@@ -419,7 +419,7 @@ def _nb_test(d):
 
     d = np.asarray(d, dtype=float)
     k = len(d)
-    se = d.std(ddof=1) * np.sqrt(1.0 / k + 1.0 / (k - 1))
+    se = d.std(ddof=1) * np.sqrt(1.0 / k + 1.0 / (k - 2))  # n_test/n_train = 1/(k-2): one test, one validation, k-2 training folds
     t = d.mean() / se if se > 0 else 0.0
     h = stats.t.ppf(0.975, k - 1) * se
     return {

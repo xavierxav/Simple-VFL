@@ -4,7 +4,7 @@ The site bootstrap of stages 26, 28 and 29 resamples test sites with each method
 sampling of test entities, not the variance of training.  Here each of the five folds is one training run per method
 (the one-upload head: mean over its 5 seeds on VertiBench), so the spread of the per-fold differences includes training
 variance.  Corrected resampled t-test (Nadeau and Bengio, 2003), as for MILK10k (make_assets2.py): se = sd * sqrt(1/k +
-1/(k-1)), t with k-1 degrees of freedom; the k runs share their training data, which the plain t-test ignores.
+1/(k-2)), t with k-1 degrees of freedom; the k runs share their training data, which the plain t-test ignores.
 
   python paper_experiments/fold_level_tests.py          -> paper_results/fold_level_tests.json
 """
@@ -34,7 +34,7 @@ def per_fold(y, fold, P):
 
 def nb(d):
     k = len(d)
-    se = d.std(ddof=1) * np.sqrt(1 / k + 1 / (k - 1))
+    se = d.std(ddof=1) * np.sqrt(1 / k + 1 / (k - 2))  # n_test/n_train = 1/(k-2): one test, one validation, k-2 training folds
     t = d.mean() / se
     h = stats.t.ppf(0.975, k - 1) * se
     return {"per_fold": [round(float(x), 2) for x in d], "mean": float(d.mean()), "sd": float(d.std(ddof=1)), "wins": int((d > 0).sum()),
@@ -89,7 +89,7 @@ def ws():
 
 
 if __name__ == "__main__":
-    res = {"test": "corrected resampled t-test over the 5 folds, se = sd*sqrt(1/5+1/4), t with 4 df; per-fold scores", "vb": vb(), "ws": ws()}
+    res = {"test": "corrected resampled t-test over the 5 folds, se = sd*sqrt(1/5+1/3), t with 4 df; per-fold scores", "vb": vb(), "ws": ws()}
     json.dump(res, open(f"{R}/fold_level_tests.json", "w"), indent=1)
     for b in ("vb", "ws"):
         print(b, json.dumps(res[b]["scores_per_fold"]))
