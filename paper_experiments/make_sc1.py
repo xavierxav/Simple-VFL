@@ -337,6 +337,12 @@ def main():
     macro(macros, "scSslPlainSecondWins", str(sec["wins"]))
     macro(macros, "scSslPlainSecondPOp", fmt_p_op(sec["p"]))
     macro(macros, "scSslLoraRefVsFrz", fmt_plain(lo_vs_fz["mean"], signed=True))
+    # sensitivity of the corrected resampled t-test to its training/test ratio: 1/3 (validation fold counted out of training)
+    from scipy import stats as _st
+    import numpy as _np
+    _d = _np.asarray(c_a8["vs_frozen_8v_late"]["per_fold"], dtype=float)
+    _se = _d.std(ddof=1) * math.sqrt(1.0 / len(_d) + 1.0 / 3.0)
+    macro(macros, "scSslAnchVsFrzPThirdOp", fmt_p_op(float(2 * _st.t.sf(abs(_d.mean() / _se), len(_d) - 1))))
     macro(macros, "scSslPlainVsLoraPOp", fmt_p_op(c_p8["vs_lora_split"]["p"]))
     macro(macros, "scSslPlainRecoveryPct", fmt_plain(rec_pct, 0))
     macro(macros, "scSslPlainOneViewFOne", fmt_plain(ind_p1["f1"]))

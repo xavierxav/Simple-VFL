@@ -8,7 +8,7 @@
 \caption{The other axes of the cost accounting (Sec.~\ref{sec:accounting}), for VertiBench Satellite (top) and MILK10k (bottom), with the markers of Fig.~\ref{fig:frontier}, which gives the bytes. (a,\,c)~Sequential messages until trained: every one-upload method is in the column at~1, logit heads need about 300, split learning thousands. (b,\,d)~Party GFLOPs per training image, forward and backward. Circled: points that no other point beats on both that axis and the score. Exposure is not an ordered axis; it is described in Table~\ref{tab:exposure}.}\label{fig:frontier-axes}
 \end{figure}
 
-This appendix supports contributions C2 and C3: it places every method on the other axes of the cost accounting (Fig.~\ref{fig:frontier-axes}), details the VertiBench baselines and the comparison of frozen encoders behind the FedOnce-FM points of the frontier, and shows how accuracy depends on the number of parties of this benchmark.
+This appendix supports contribution C2: it places every method on the other axes of the cost accounting (Fig.~\ref{fig:frontier-axes}), details the VertiBench baselines and the comparison of frozen encoders behind the FedOnce-FM points of the frontier, and shows how accuracy depends on the number of parties of this benchmark.
 
 \begin{table}[tbp]
 \caption{VertiBench Satellite, all methods (16 parties, official test set). Upload: training payload per sample over all parties (activations or logits up, gradients down when needed). GFLOPs: party compute per image (a training run for split learning, one forward pass otherwise). Time: minutes on one A100 (split training, FedOnce pre-training or feature extraction). Mean\,$\pm$\,std over 5 seeds unless noted; --: not recorded.}\label{tab:main}
@@ -146,7 +146,7 @@ Split learning, CLIP-B LoRA & \auLoraAll & \auLoraSib & \auLoraNoSib & $\pairSnL
 
 \section{MILK10k details}\label{app:milk}
 
-This appendix supports contributions C2 and C3: it gives the party combinations, fusion heads and regularisation checks behind the frozen MILK10k rows of Table~\ref{tab:freeze}, and the same-recipe comparison of frozen and adapted backbones. Figure~\ref{fig:frontier-axes}d--f places the MILK10k points on the other axes of the cost accounting.
+This appendix supports contribution C2: it gives the party combinations, fusion heads and regularisation checks behind the frozen MILK10k rows of Table~\ref{tab:freeze}, and the same-recipe comparison of frozen and adapted backbones. Figure~\ref{fig:frontier-axes}d--f places the MILK10k points on the other axes of the cost accounting.
 
 \begin{table}[tbp]
 \caption{MILK10k, all methods (2 parties, 5 folds, class-balanced loss). Split learning trains the bottoms with the server's gradients; one-upload rows use frozen features and an MLP head (concatenation, or late fusion on features averaged over 8 rotations and flips). Upload per training sample: over all training epochs for split learning (30 for ResNet-18 from scratch, 20 from ImageNet, 10 for ViTs), once for one upload. Time: minutes per fold (one upload: encoding, estimated).}\label{tab:freeze}
