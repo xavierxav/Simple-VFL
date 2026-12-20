@@ -3,6 +3,7 @@
   - Stage 32 (vb_site_faug_analysis.json, ws_par_faug_analysis.json): matched frozen-augmented split control
   - Stage 33 (milk_unsup_analysis.json + milk_reg.json + milk_rounds_split.json): local unsupervised DINOv2-B adaptation
   - Stage 34 (cifar100_comp_analysis.json): complementary-view CIFAR-100 quadrants (PENDING until all 7 cells & 3 seeds exist)
+  - Stage 35 (cifar100_ssl.json, cifar100_ssl_analysis.json): local SimCLR per party on CIFAR-100 quadrants (CLIP-B/16)
 
 Outputs:
   paper/src/gen/macros_sc1.tex
@@ -327,6 +328,15 @@ def main():
     macro(macros, "scSslPlainVsLora", fmt_plain(c_p8["vs_lora_split"]["mean"], signed=True))
     macro(macros, "scSslPlainVsLoraCi", fmt_ci_math(*c_p8["vs_lora_split"]["ci95"]))
     macro(macros, "scSslPlainVsLoraWins", str(c_p8["vs_lora_split"]["wins"]))
+    # second photograph after local SimCLR: dermoscopic party alone vs both parties (8-view, late), no gradient exchange
+    ind_pd = mu["inductive"]["simclr_plain"]["derm|8view"]
+    sec = _nb_test([a - b for a, b in zip(ind_p8["f1s"], ind_pd["f1s"])])
+    macro(macros, "scSslPlainDermFOne", fmt_plain(ind_pd["f1"]))
+    macro(macros, "scSslPlainSecond", fmt_plain(sec["mean"], signed=True))
+    macro(macros, "scSslPlainSecondCi", fmt_ci_math(*sec["ci95"]))
+    macro(macros, "scSslPlainSecondWins", str(sec["wins"]))
+    macro(macros, "scSslPlainSecondPOp", fmt_p_op(sec["p"]))
+    macro(macros, "scSslLoraRefVsFrz", fmt_plain(lo_vs_fz["mean"], signed=True))
     macro(macros, "scSslPlainVsLoraPOp", fmt_p_op(c_p8["vs_lora_split"]["p"]))
     macro(macros, "scSslPlainRecoveryPct", fmt_plain(rec_pct, 0))
     macro(macros, "scSslPlainOneViewFOne", fmt_plain(ind_p1["f1"]))
@@ -423,6 +433,38 @@ def main():
             f"{fmt(l4_m)}$\\pm${fmt(l4_s)} & {fmt(full_m)}$\\pm${fmt(full_s)} & "
             f"{fmt(inter_m, signed=True)}$\\pm${fmt(inter_s)} \\\\"
         )
+
+    # ------------------------------------------------------------------ Stage 35: local SimCLR per party (CLIP-B/16)
+    ssl = load("cifar100_ssl.json")
+    ssl_an = load("cifar100_ssl_analysis.json")
+    ssl_cells = ssl.get("cells", {}) if ssl else {}
+    ssl_ok = bool(ssl_an and all(k in ssl_cells for k in ("ssl|1q", "ssl|4q")))
+    names = ("OneQ", "FourQ", "OneQSd", "FourQSd", "ShareOneQ", "ShareFourQ", "Comp", "GapFourQ")
+    if ssl_ok:
+        s1, s4 = ssl_cells["ssl|1q"], ssl_cells["ssl|4q"]
+        vals = (
+            fmt_plain(s1["acc"]), fmt_plain(s4["acc"]), fmt_plain(s1["acc_std"]), fmt_plain(s4["acc_std"]),
+            f"{100 * ssl_an['1q']['recovered_share']:.0f}", f"{100 * ssl_an['4q']['recovered_share']:.0f}",
+            fmt_plain(ssl_an["comp_gain_ssl"], signed=True),
+            fmt_plain(ssl_an["4q"]["lora"] - ssl_an["4q"]["ssl"]),
+        )
+    else:
+        vals = (PENDING,) * len(names)
+    for n, v in zip(names, vals):
+        macro(macros, f"scCifarSsl{n}", v)
+    # local-SimCLR column (CLIP-B/16 only; one adaptation seed, three head seeds)
+    out = []
+    for row in tab_c100:
+        lab, rest = row.split(" & ", 1)
+        if lab.startswith("CLIP-B/16") and ssl_ok:
+            c = ssl_cells["ssl|1q" if "(1q)" in lab else "ssl|4q"]
+            col = f"{fmt(c['acc'])}$\\pm${fmt(c['acc_std'])}"
+        else:
+            col = "--"
+        cells_ = rest.split(" & ")
+        cells_.insert(1, col)
+        out.append(lab + " & " + " & ".join(cells_))
+    tab_c100 = out
 
     write_text("tab_cifar_comp.tex", "\n".join(tab_c100))
     write_text("macros_sc1.tex", "\n".join(macros))
