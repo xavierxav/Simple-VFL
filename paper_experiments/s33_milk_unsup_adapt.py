@@ -19,6 +19,13 @@ Regimes:
   python s33_milk_unsup_adapt.py eval-heads
   python s33_milk_unsup_adapt.py analysis      [RESULTS_DIR]
   python s33_milk_unsup_adapt.py check         (CPU unit tests)
+  python s33_milk_unsup_adapt.py fixed-weight PROBS_NPZ  (late fusion at a fixed clinical weight of 0.5, from stored probs)
+
+Adaptation seeds (pre-specified before running reps 1 and 2): PE_SSL_REP=r (default 0) shifts every adaptation seed by
+100*r and suffixes outputs with _rep{r}; rep 0 is the original run (its hashes and file names are unchanged). Heads keep
+seed=fold, so reps differ only by the local adaptation. Reading: the unanchored 8-view late-fusion macro F1 averaged over
+reps 0-2 per fold, paired with LoRA split learning by fold (corrected resampled t-test); the fixed-weight (0.5) late
+fusion is a sensitivity check of the validated weight.
 """
 
 import argparse
@@ -38,6 +45,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 RES = os.path.join(HERE, "..", "paper_results")
 OUTD = os.environ.get("PE_OUT", "/content/results")
+REP = int(os.environ.get("PE_SSL_REP", "0"))
+RSUF = f"_rep{REP}" if REP else ""
 
 
 def _atomic_json(path, obj):
@@ -104,6 +113,7 @@ def _adapt_hash(method, idx, anchor_lam, epochs, bs, lr_lora, lr_proj, wd):
                 "lr_lora": float(lr_lora),
                 "lr_proj": float(lr_proj),
                 "wd": float(wd),
+                **({"rep": REP} if REP else {}),
             },
             sort_keys=True,
         ).encode()
@@ -374,7 +384,7 @@ def run_adapt(regime, methods, fold_ids, parties=("clin", "derm")):
     os.makedirs(cdir, exist_ok=True)
     milk_groups = os.environ.get("PE_MILK_GROUPS", "lesion")
     psuf = "" if tuple(parties) == ("clin", "derm") else f"_{'_'.join(parties)}"
-    diag_path = os.path.join(OUTD, f"milk_unsup_{regime}_adapt_logs{psuf}.json")
+    diag_path = os.path.join(OUTD, f"milk_unsup_{regime}_adapt_logs{RSUF}{psuf}.json")
     existing = json.load(open(diag_path)) if os.path.exists(diag_path) else {}
     diags = existing if existing.get("_milk_groups") in (None, milk_groups) else {}
     diags["_milk_groups"] = milk_groups
@@ -395,7 +405,7 @@ def run_adapt(regime, methods, fold_ids, parties=("clin", "derm")):
                 key = f"{method}|{tag}|{party}"
                 if _valid_cache(p1, len(y)) and _valid_cache(p8, len(y)) and key in diags and diags[key].get("adapt_hash") == ahash:
                     continue
-                seed = 1000 + (0 if tag == "all" else int(tag[1:])) * 10 + pi
+                seed = 1000 + (0 if tag == "all" else int(tag[1:])) * 10 + pi + 100 * REP
                 bb, dg = adapt_party_ssl(imgs[party], idx, seed=seed, **rcp)
                 dg["adapt_hash"] = ahash
                 f1, fd8 = extract_1v_and_d8(bb, imgs[party])
@@ -431,7 +441,7 @@ def eval_heads(regime="inductive", methods=None, fold_ids=(0, 1, 2, 3, 4)):
     if methods is None:
         methods = ["simclr_anchored", "simclr_plain"] if regime == "inductive" else ["simclr_anchored"]
 
-    out_json = os.path.join(OUTD, f"milk_unsup_{regime}.json")
+    out_json = os.path.join(OUTD, f"milk_unsup_{regime}{RSUF}.json")
     out_npz = out_json.replace(".json", "_probs.npz")
     existing = json.load(open(out_json)) if os.path.exists(out_json) else {}
     if existing.get("milk_groups") in (None, milk_groups):
@@ -496,7 +506,7 @@ def eval_heads(regime="inductive", methods=None, fold_ids=(0, 1, 2, 3, 4)):
         # Late fusion (val-tuned 21-pt grid, exact s19_milk_reg) for 1view and 8view
         for vsuf in ("8view", "1view"):
             lname = f"clin+derm|{vsuf}|late"
-            runs, ws = [], []
+            runs, ws, runs_fx = [], [], []
             oof = np.zeros((len(y), 7), np.float32)
             grid = np.linspace(0, 1, 21)
             for f in fold_ids:
@@ -507,14 +517,36 @@ def eval_heads(regime="inductive", methods=None, fold_ids=(0, 1, 2, 3, 4)):
                 pt = _late_probs(pte_c, pte_d, w)
                 oof[te] = pt
                 runs.append(metrics_from_proba(y[te], pt))
+                runs_fx.append(metrics_from_proba(y[te], _late_probs(pte_c, pte_d, 0.5)))
             if len(fold_ids) == 5:
                 mres[lname] = summarize(runs)
                 mres[lname]["clin_weight"] = ws
+                mres[f"{lname}_fixed0.5"] = summarize(runs_fx)
                 probs[f"{method}|{lname}"] = oof
                 print(f"[{regime}] {method:16s} {lname:22s} f1={mres[lname]['f1']:.2f} acc={mres[lname]['acc']:.2f}", flush=True)
 
     _atomic_npz(out_npz, **probs)
     _atomic_json(out_json, res)
+
+
+def fixed_weight_from_probs(npz_path, out_name):
+    """Late fusion at a fixed clinical weight of 0.5 from stored out-of-fold test probabilities (no retraining)."""
+    from pe_common import metrics_from_proba, summarize
+    from s11_milk10k import folds, lesions
+
+    y = lesions()["dx7"].to_numpy()
+    Fo = folds(y)
+    pr = np.load(npz_path)
+    res = {"source": os.path.basename(npz_path), "methods": {}}
+    for method in ("simclr_anchored", "simclr_plain"):
+        for vsuf in ("8view", "1view"):
+            kc, kd = f"{method}|clin|{vsuf}", f"{method}|derm|{vsuf}"
+            if kc not in pr or kd not in pr:
+                continue
+            runs = [metrics_from_proba(y[Fo[f][2]], _late_probs(pr[kc][Fo[f][2]], pr[kd][Fo[f][2]], 0.5)) for f in range(5)]
+            res["methods"].setdefault(method, {})[f"clin+derm|{vsuf}|late_fixed0.5"] = summarize(runs)
+    _atomic_json(os.path.join(OUTD, out_name), res)
+    print(json.dumps({m: {k: round(v["f1"], 2) for k, v in d.items()} for m, d in res["methods"].items()}), flush=True)
 
 
 def eval_val_pilot(methods=("simclr_anchored", "simclr_plain"), fold=0):
@@ -678,7 +710,7 @@ def check():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("stage", choices=["pilot", "memcheck", "inductive", "transductive", "eval-heads", "analysis", "check"])
+    ap.add_argument("stage", choices=["pilot", "memcheck", "inductive", "transductive", "eval-heads", "analysis", "check", "fixed-weight"])
     ap.add_argument("rdir", nargs="?", default=RES)
     ap.add_argument("--methods", default=None)
     ap.add_argument("--folds", default="0,1,2,3,4")
@@ -703,6 +735,8 @@ def main():
             eval_heads(reg)
     elif a.stage == "analysis":
         analysis(a.rdir)
+    elif a.stage == "fixed-weight":
+        fixed_weight_from_probs(a.rdir, "milk_unsup_inductive_fixed_rep0.json")
     else:
         check()
 
