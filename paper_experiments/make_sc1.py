@@ -267,7 +267,7 @@ def main():
 
     tab_comm_b = []
     fr_labels = [
-        ("Central bottleneck ($1$ msg)", "central_bottleneck"),
+        ("Same bottleneck, trained centrally ($1$ msg)$^a$", "central_bottleneck"),
         ("SplitNN ($Q{=}1$)", "splitnn_q1"),
         ("FedPBCD ($Q{=}5$)", "fedpbcd_q5"),
         ("C-VFL (q4, $Q{=}5$, shared labels)", "cvfl_q4_q5"),
