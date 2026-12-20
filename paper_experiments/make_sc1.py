@@ -75,6 +75,11 @@ def fmt_ci(lo: float, hi: float, digits: int = 2) -> str:
     return f"[{fmt(lo, digits)}, {fmt(hi, digits)}]"
 
 
+def fmt_ci_math(lo: float, hi: float, digits: int = 2) -> str:
+    """Math-mode CI using plain ASCII '-' so $...$ renders proper minus signs."""
+    return f"[{fmt_plain(lo, digits)}, {fmt_plain(hi, digits)}]"
+
+
 def fmt_int(val: float) -> str:
     val = _check_finite(float(val), "fmt_int")
     return f"{int(round(val)):,}".replace(",", "{,}")
@@ -175,7 +180,7 @@ def main():
     macro(macros, "scFaugWsBVsUpAcc", fmt_plain(c_ws_b_up["d_acc"], signed=True))
     macro(macros, "scFaugWsBLoraDeltaAcc", fmt_plain(c_ws_b_lo["site_bootstrap"]["d_acc"], signed=True))
     macro(macros, "scFaugWsBLoraDeltaFOne", fmt_plain(c_ws_b_lo["site_bootstrap"]["d_f1"], signed=True))
-    macro(macros, "scFaugWsBLoraFOneCi", fmt_ci(*c_ws_b_lo["site_bootstrap"]["d_f1_ci"]))
+    macro(macros, "scFaugWsBLoraFOneCi", fmt_ci_math(*c_ws_b_lo["site_bootstrap"]["d_f1_ci"]))
     macro(macros, "scFaugWsBLoraNbPOp", fmt_p_op(c_ws_b_lo["fold_level"]["acc"]["p"]))
 
     macro(macros, "scFaugWsLAcc", fmt_plain(ws_l_fa_acc))
@@ -183,7 +188,7 @@ def main():
     macro(macros, "scFaugWsLVsUpAcc", fmt_plain(c_ws_l_up["d_acc"], signed=True))
     macro(macros, "scFaugWsLLoraDeltaAcc", fmt_plain(c_ws_l_lo["site_bootstrap"]["d_acc"], signed=True))
     macro(macros, "scFaugWsLLoraDeltaFOne", fmt_plain(c_ws_l_lo["site_bootstrap"]["d_f1"], signed=True))
-    macro(macros, "scFaugWsLLoraFOneCi", fmt_ci(*c_ws_l_lo["site_bootstrap"]["d_f1_ci"]))
+    macro(macros, "scFaugWsLLoraFOneCi", fmt_ci_math(*c_ws_l_lo["site_bootstrap"]["d_f1_ci"]))
     macro(macros, "scFaugWsLLoraNbPOp", fmt_p_op(c_ws_l_lo["fold_level"]["acc"]["p"]))
     macro(macros, "scFaugWsLLoraNbFOnePOp", fmt_p_op(c_ws_l_lo["fold_level"]["f1"]["p"]))
 
@@ -320,7 +325,7 @@ def main():
     macro(macros, "scSslPlainVsFrzWins", str(c_p8["vs_frozen_8v_late"]["wins"]))
     macro(macros, "scSslPlainVsFrzPOp", fmt_p_op(c_p8["vs_frozen_8v_late"]["p"]))
     macro(macros, "scSslPlainVsLora", fmt_plain(c_p8["vs_lora_split"]["mean"], signed=True))
-    macro(macros, "scSslPlainVsLoraCi", fmt_ci(*c_p8["vs_lora_split"]["ci95"]))
+    macro(macros, "scSslPlainVsLoraCi", fmt_ci_math(*c_p8["vs_lora_split"]["ci95"]))
     macro(macros, "scSslPlainVsLoraWins", str(c_p8["vs_lora_split"]["wins"]))
     macro(macros, "scSslPlainVsLoraPOp", fmt_p_op(c_p8["vs_lora_split"]["p"]))
     macro(macros, "scSslPlainRecoveryPct", fmt_plain(rec_pct, 0))
@@ -374,7 +379,7 @@ def main():
             and all(k in ct for k in ("comp_gain_frozen", "comp_gain_lora", "adapt_gain_1q", "adapt_gain_4q", "interaction_delta"))
         )
         if not complete:
-            for m in ("Full", "OneQ", "FourQ", "FrzOneQ", "FrzFourQ", "LoraOneQ", "LoraFourQ", "CompFrz", "CompLora", "AdaptOneQ", "AdaptFourQ", "Inter", "InterSd"):
+            for m in ("Full", "OneQ", "FourQ", "FrzOneQ", "FrzFourQ", "LoraOneQ", "LoraFourQ", "CompFrz", "CompLora", "AdaptOneQ", "AdaptFourQ", "Inter", "InterSd", "RecipeOneQ", "RecipeFourQ"):
                 macro(macros, f"scComp{tag}{m}", PENDING)
             tab_c100.append(f"{label} & {PENDING} & {PENDING} & {PENDING} & {PENDING} & {PENDING} \\\\")
             continue
@@ -406,6 +411,8 @@ def main():
         macro(macros, f"scComp{tag}AdaptFourQ", fmt_plain(ct["adapt_gain_4q"]["mean"], signed=True))
         macro(macros, f"scComp{tag}Inter", fmt_plain(inter_m, signed=True))
         macro(macros, f"scComp{tag}InterSd", fmt_plain(inter_s))
+        macro(macros, f"scComp{tag}RecipeOneQ", fmt_plain(ct["recipe_shift_1q"]["mean"], signed=True))
+        macro(macros, f"scComp{tag}RecipeFourQ", fmt_plain(ct["recipe_shift_4q"]["mean"], signed=True))
 
         tab_c100.append(
             f"{label} (1q) & {fmt(u1_m)}$\\pm${fmt(u1_s)} & {fmt(f1_m)}$\\pm${fmt(f1_s)} & "
