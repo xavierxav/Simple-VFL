@@ -448,9 +448,9 @@ def main():
         return a.mean(), b.mean(), _nb_test(a - b)
     def _grp(t):
         return f"\\multicolumn{{7}}{{@{{}}l}}{{\\emph{{{t}}}}}\\\\"
-    up_l, up_b = "One upload, CLIP-L", "One upload, DINOv2-B"
+    up_l, up_b = "FedOnce-FM, CLIP-L", "FedOnce-FM, DINOv2-B"
     kr = [
-        _grp("One upload against the best method without a foundation encoder"),
+        _grp("FedOnce-FM against the best method without a foundation encoder"),
         _row("VertiBench", up_l, "SplitNN (reproduced)", *_sat("vb", "upload_clip_l14", "splitnn", "upload_clip_l14_vs_splitnn", "acc"), key="VbUpSn"),
         _row("WorldStrat", up_l, "VertiBench split recipe", *_sat("ws", "upload_clip_l14", "split_vb", "upload_clip_l14_vs_split_vb", "f1"), key="WsUpSn"),
         _row("MILK10k", up_b, "ResNet-18 split, ImageNet", *_milk(fz8, rin), key="MkUpSn"),
