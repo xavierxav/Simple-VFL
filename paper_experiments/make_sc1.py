@@ -43,15 +43,22 @@ def _check_finite(val: float, label: str) -> float:
     return val
 
 
-def fmt(val: float, digits: int = 2, signed: bool = False) -> str:
+def _keep_small(val: float, digits: int) -> int:
+    """One decimal by default, but never round a non-zero value to 0.0 (keep two decimals then)."""
+    return 2 if digits == 1 and val != 0 and abs(val) < 0.05 else digits
+
+
+def fmt(val: float, digits: int = 1, signed: bool = False) -> str:
     val = _check_finite(float(val), "fmt")
+    digits = _keep_small(val, digits)
     if signed:
         return f"{val:+.{digits}f}".replace("-", "$-$")
     return f"{val:.{digits}f}".replace("-", "$-$")
 
 
-def fmt_plain(val: float, digits: int = 2, signed: bool = False) -> str:
+def fmt_plain(val: float, digits: int = 1, signed: bool = False) -> str:
     val = _check_finite(float(val), "fmt_plain")
+    digits = _keep_small(val, digits)
     return f"{val:+.{digits}f}" if signed else f"{val:.{digits}f}"
 
 
@@ -72,11 +79,11 @@ def fmt_p_op(p: float) -> str:
     return f"={fmt_p_bare(p)}"
 
 
-def fmt_ci(lo: float, hi: float, digits: int = 2) -> str:
+def fmt_ci(lo: float, hi: float, digits: int = 1) -> str:
     return f"[{fmt(lo, digits)}, {fmt(hi, digits)}]"
 
 
-def fmt_ci_math(lo: float, hi: float, digits: int = 2) -> str:
+def fmt_ci_math(lo: float, hi: float, digits: int = 1) -> str:
     """Math-mode CI using plain ASCII '-' so $...$ renders proper minus signs."""
     return f"[{fmt_plain(lo, digits)}, {fmt_plain(hi, digits)}]"
 
