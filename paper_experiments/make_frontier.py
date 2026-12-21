@@ -36,7 +36,7 @@ OUT = sys.argv[2] if len(sys.argv) > 2 else "paper/src/gen"
 os.makedirs(OUT, exist_ok=True)
 # style of make_assets2.py
 plt.rcParams.update({"font.size": 8, "axes.spines.top": False, "axes.spines.right": False, "figure.dpi": 150, "axes.grid": True, "grid.alpha": 0.25})
-C = {"blue": "#2a6fbb", "orange": "#d9772b", "green": "#3a9a5b", "red": "#c0392b", "grey": "#7f8c8d", "purple": "#8e5bb5"}
+C = {"teal": "#1a9e9e", "blue": "#2a6fbb", "orange": "#d9772b", "green": "#3a9a5b", "red": "#c0392b", "grey": "#7f8c8d", "purple": "#8e5bb5"}
 KiB, MiB = 1024, 1024 * 1024
 
 
@@ -151,6 +151,7 @@ FAM = {
     "fm_oneshot": ("one upload, frozen", "o", C["blue"], True),
     "fm_pca": ("one upload + local PCA", "o", C["green"], True),
     "fm_logits": ("logit heads", "D", C["purple"], True),
+    "fm_local_ssl": ("one upload, local SimCLR", "*", C["teal"], True),
     "fm_split_frozen": ("split, frozen bottoms", "v", C["orange"], True),
     "fm_split_lora": ("split, LoRA", "^", C["orange"], True),
     "fm_split_ft": ("split, full fine-tuning", "p", C["red"], True),
@@ -168,7 +169,7 @@ if RN_PCA:  # ImageNet ResNet PCA points: shorter labels, so that the hollow-mar
     FAM["nf_pca"] = ("ImageNet ResNet + PCA", "o", C["grey"], False)
 if MK_LOGITS:  # 4 logits per party on VertiBench, 7 on MILK10k
     FAM["fm_logits"] = ("logit heads", "D", C["purple"], True)
-FAM_LONG = {"fm_oneshot": "foundation one-shot frozen", "fm_pca": "foundation one-shot + PCA-k x bits", "fm_logits": "foundation logit heads (4 logits per party)",
+FAM_LONG = {"fm_local_ssl": "foundation one-shot after local self-supervised adaptation (SimCLR, no labels)", "fm_oneshot": "foundation one-shot frozen", "fm_pca": "foundation one-shot + PCA-k x bits", "fm_logits": "foundation logit heads (4 logits per party)",
             "fm_split_frozen": "foundation split learning frozen bottoms", "fm_split_lora": "foundation split LoRA",
             "fm_split_ft": "foundation split full fine-tuning", "fm_he": "HE head (foundation features)", "fm_dp": "DP upload (foundation features)",
             "nf_split": "non-foundation split learning (scratch or ImageNet ResNet)", "nf_ssl": "non-foundation one-shot self-supervised (FedOnce)",
@@ -392,6 +393,19 @@ for k, fam, lab in (("resnet18", "nf_split", "ResNet-18, scratch (split)"), ("re
         cost_note="bytes_per_train_sample x training share of the passes, as tab_freeze", msgs=msgs_split(E, nb),
         msgs_rule=f"{E} epochs x ({nb:g} batches of {BS_MILK} x 2 + 1 validation pass) (s11 / pe_split)",
         gflops=3 * GF[fk] * E if fk in GF else None, gflops_rule=f"3 x forward x epochs (rule of tab_main), forward of {fk}")
+# MILK10k, s33: each party adapts DINOv2-B locally with SimCLR (LoRA r=16, no labels, unanchored), then uploads once; late fusion at the
+# fixed weight 0.5, as the frozen 8-view points. Per-fold mean over the adaptation seeds (rep0: fixed-weight re-scoring of stored probs).
+_ssl = [((load("milk_unsup_inductive_fixed_rep0.json") or {}).get("methods", {}).get("simclr_plain", {}).get("clin+derm|8view|late_fixed0.5"))]
+_ssl += [((load(f"milk_unsup_inductive_rep{r}.json") or {}).get("methods", {}).get("simclr_plain", {}).get("clin+derm|8view|late_fixed0.5"))
+         for r in (1, 2)]
+_ssl = [x for x in _ssl if x]
+if _ssl:
+    _f = np.mean([np.asarray(x["f1s"], dtype=float) for x in _ssl], axis=0)
+    add(MK, "DINOv2-B, local SimCLR (unanchored), one upload", "fm_local_ssl", None, "f1", 2 * 768 * 2, 1, "LoRA adapters (r=16), local, no labels",
+        "plain features", "milk_unsup_inductive_fixed_rep0.json + milk_unsup_inductive_rep{1,2}.json:simclr_plain.clin+derm|8view|late_fixed0.5",
+        encoder="DINOv2-B", mean=float(_f.mean()), std=float(_f.std(ddof=1)), n=5, cost_note=f"2 x 768 x 2 (fp16); {len(_ssl)} adaptation seed(s)",
+        gflops=(20 * 2 * 3 + 8) * GF["dinov2_b_224"],
+        gflops_rule="local SimCLR: 20 epochs x 2 augmented views x 3 x forward, then 8 forward passes (8 views) for the upload")
 # one-shot, party-side self-supervised training on MILK10k (s11 fedonce, lesion folds): ResNet-18 from scratch on 128 px RGB images
 mfo = load("milk_fedonce.json") or {}
 for k, lab in (("nat", "FedOnce, Noise As Targets"), ("simclr", "FedOnce, SimCLR")):
@@ -525,7 +539,7 @@ def exposure_rank(p):
     f = p["fam"]
     if f in ("nf_split", "fm_split_lora", "fm_split_ft", "fm_split_frozen"):
         return 0  # frozen bottoms: activations of augmented views every step, without gradients
-    if f in ("fm_oneshot", "nf_ssl", "nf_frozen"):
+    if f in ("fm_oneshot", "fm_local_ssl", "nf_ssl", "nf_frozen"):
         return 1
     if f in ("fm_pca", "nf_pca"):
         return 2
