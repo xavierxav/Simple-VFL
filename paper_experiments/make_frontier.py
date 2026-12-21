@@ -685,7 +685,7 @@ for ax, bench in zip(axs, (VB, MK), strict=True):
             continue
         x, y, e = (np.array([p[c] for p in vis]) for c in ("bytes_per_sample", "metric_mean", "metric_std"))
         ax.errorbar(x, y, yerr=e, fmt="none", ecolor=col if fm else C["grey"], elinewidth=0.5, alpha=0.4, capsize=0, zorder=2)
-        ms = 13 if fam in ("fm_pca", "nf_pca") else (30 if mk in "PX" else 24)
+        ms = 13 if fam in ("fm_pca", "nf_pca") else (30 if mk in "PX" else (70 if mk == "*" else 24))
         if fm:
             ax.scatter(x, y, s=ms, marker=mk, c=col, edgecolors="white", linewidths=0.4, zorder=3)
         else:
@@ -725,8 +725,10 @@ label(ax, "DP uploads", pick(q, "fm_dp", name="PCA-64, DP eps=64")[0], (900, 75.
 ax, q = axs[1], f1_points(MK)
 label(ax, "CLIP-L, one upload + PCA (dashed)", pick(q, "fm_pca", "CLIP-L", "up to 8 B")[0], (9, 43.6), color=G)
 label(ax, "DINOv2-g, one upload\n+ PCA (solid)", pick(q, "fm_pca", "DINOv2-g", "up to 256 B")[0], (40, 60.2), ha="center", color=G)
-label(ax, "one upload, late fusion\n(DINOv2-g / DINOv2-B)", pick(q, "fm_oneshot", name="DINOv2-g, frozen, 8 views")[0], (1.3 * KiB, 64.0), ha="center", color=C["blue"])
+label(ax, "one upload, late fusion\n(DINOv2-g / DINOv2-B)", pick(q, "fm_oneshot", name="DINOv2-g, frozen, 8 views")[0], (420, 64.0), ha="center", color=C["blue"])
 label(ax, "logit heads (4 encoders)", pick(q, "fm_logits", "CLIP-B")[0], (300, 50.6), ha="center", color=C["purple"])
+if any(p["fam"] == "fm_local_ssl" for p in q):
+    label(ax, "local SimCLR, one upload\n(DINOv2-B, no labels)", pick(q, "fm_local_ssl")[0], (2.3 * KiB, 64.5), ha="left", color=C["teal"])
 label(ax, "split learning, ViT-B bottoms\n(LoRA / fine-tuned / frozen)", pick(q, "fm_split_lora", name="DINOv2-B")[0], (1.1 * MiB, 60.4), ha="center", color=C["orange"])
 label(ax, "encrypted ridge (CKKS)", pick(q, "fm_he", "DINOv2-g", "PCA-16")[0], (13 * KiB, 42.6), ha="left")
 label(ax, "split, ResNet-18\n(ImageNet / scratch)", pick(q, "nf_split", name="ImageNet")[0], (1.0 * MiB, 46.0), ha="center", color=GR)
@@ -806,7 +808,7 @@ def frontier_panel(ax, bench, axis, yl):
             continue
         x, y, e = np.array([p["_x"] for p in vis]), np.array([p["metric_mean"] for p in vis]), np.array([p["metric_std"] for p in vis])
         ax.errorbar(x, y, yerr=e, fmt="none", ecolor=col if fm else C["grey"], elinewidth=0.5, alpha=0.45, capsize=0, zorder=2)
-        ms = 12 if fam in ("fm_pca", "nf_pca") else (26 if mk in "PX" else 20)
+        ms = 12 if fam in ("fm_pca", "nf_pca") else (26 if mk in "PX" else (60 if mk == "*" else 20))
         if fm:
             ax.scatter(x, y, s=ms, marker=mk, c=col, edgecolors="white", linewidths=0.4, zorder=3)
         else:

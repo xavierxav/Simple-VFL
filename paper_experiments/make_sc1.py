@@ -472,6 +472,10 @@ def main():
     macro(macros, "krPlainSecondWins", str(int(sec_k["wins"])))
     macro(macros, "krPlainSecondAbs", fmt_plain(abs(sec_k["mean"]), 1))
     macro(macros, "krPlainSeedSd", fmt_plain(float(_npk.std([_npk.mean(d["methods"]["simclr_plain"]["clin+derm|8view|late"]["f1s"]) for d in reps], ddof=1)) if len(reps) > 1 else 0.0, 1))
+    _fx = [load("milk_unsup_inductive_fixed_rep0.json")] + [load(f"milk_unsup_inductive_rep{r}.json") for r in (1, 2)]
+    _fx = [d["methods"]["simclr_plain"]["clin+derm|8view|late_fixed0.5"]["f1"] for d in _fx if d and "clin+derm|8view|late_fixed0.5" in d["methods"].get("simclr_plain", {})]
+    if _fx:
+        macro(macros, "krPlainFixedFOne", fmt_plain(float(_npk.mean(_fx)), 1))
     print("key results:", [round(float(x), 2) for x in (plain8.mean(), lora2.mean(), fz8.mean())], "seeds", len(reps))
 
     # ------------------------------------------------------------------ Stage 34: CIFAR-100 quadrants (complementary views)

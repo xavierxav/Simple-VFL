@@ -1,4 +1,4 @@
-# Revision batch agreed with Xavier (2026-12-20, after the Opus PDF review)
+# Revision batch agreed with Xavier (2026-12-20, after the Opus PDF review) -- DONE (commits 6c3c178 and following)
 
 Do all of this together with the SimCLR seed integration (Kaggle kernel simple-vfl-milk-ssl-reps).
 Targeted fixes only: the text must not get longer.
