@@ -231,7 +231,7 @@ ROWS = [  # (group, method, encoder, sequential messages (range over the benchma
     ("FedOnce-FM: one upload of frozen features", None),
     ("Best single party", "CLIP-L / DINOv2-g", "1", None, "wpBestSingleFOne", "mfGDerm"),
     ("64 bytes per sample (PCA)", "DINOv2-g$^a$", "1", "sfPrimAcc", "wpNestedFOne", "mkSixtyFourFOne"),
-    ("Full features", "CLIP-L / DINOv2-g", "1", "sfClipAcc", "wpClipLFOne", "frMilkBestOneShot"),
+    ("Uncompressed", "CLIP-L / DINOv2-g", "1", "sfClipAcc", "wpClipLFOne", "frMilkBestOneShot"),
     ("Interaction with a foundation encoder", None),
     ("Logit heads", "CLIP-L / DINOv2-g", "200--300", "sxLgClipAcc", "wpLogitsFOne", "frMilkLogitBest"),
     ("Split learning, LoRA", "CLIP-B / DINOv2-B", "750--1{,}700", "sxLoraAcc", "wpLoraFOne", "frMilkBest"),

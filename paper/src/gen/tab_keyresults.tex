@@ -1,0 +1,12 @@
+\multicolumn{7}{@{}l}{\emph{One upload against the best method without a foundation encoder}}\\
+VertiBench & One upload, CLIP-L & SplitNN (reproduced) & 82.3 & 78.0 & $+4.3$ [$2.4$, $6.2$] & 5/5\\
+WorldStrat & One upload, CLIP-L & VertiBench split recipe & 57.9 & 55.3 & $+2.6$ [$-3.7$, $8.8$] & 4/5\\
+MILK10k & One upload, DINOv2-B & ResNet-18 split, ImageNet & 58.9 & 51.4 & $+7.5$ [$-2.2$, $17.2$] & 4/5\\
+\multicolumn{7}{@{}l}{\emph{Interaction with the same foundation encoder}}\\
+VertiBench & LoRA split, CLIP-L$^a$ & One upload, CLIP-L & 82.9 & 82.3 & $+0.6$ [$-0.8$, $2.0$] & 4/5\\
+WorldStrat & LoRA split, CLIP-L & One upload, CLIP-L & 58.6 & 57.9 & $+0.7$ [$-6.5$, $7.8$] & 3/5\\
+MILK10k & LoRA split, DINOv2-B$^b$ & One upload, DINOv2-B & 63.6 & 58.9 & $+4.6$ [$1.1$, $8.2$] & 5/5\\
+\multicolumn{7}{@{}l}{\emph{Local adaptation without labels, then one upload (MILK10k, DINOv2-B)}}\\
+MILK10k & SimCLR, anchored (pre-specified) & One upload, DINOv2-B & 60.5 & 58.9 & $+1.6$ [$-0.1$, $3.3$] & 5/5\\
+MILK10k & SimCLR, unanchored$^c$ & One upload, DINOv2-B & 63.0 & 58.9 & $+4.0$ [$2.4$, $5.7$] & 5/5\\
+MILK10k & SimCLR, unanchored$^c$ & LoRA split, DINOv2-B$^b$ & 63.0 & 63.6 & $-0.6$ [$-3.6$, $2.4$] & 1/5\\

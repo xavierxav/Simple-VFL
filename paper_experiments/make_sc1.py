@@ -409,6 +409,71 @@ def main():
     ]
     write_text("tab_milk_ssl.tex", "\n".join(tab_ssl))
 
+    # ------------------------------------------------------------------ Key results (tab:keyresults): one row per claim,
+    # scores of both methods as fold means, difference with the fold-level 95 % interval (corrected resampled t-test), folds won.
+    import numpy as _npk
+    flk = load("fold_level_tests.json")
+    # unanchored local SimCLR: per-fold mean over the adaptation seeds available (rep0 = milk_unsup_inductive.json)
+    reps = [load("milk_unsup_inductive.json")] + [load(f"milk_unsup_inductive_rep{r}.json") for r in (1, 2)]
+    reps = [d for d in reps if d is not None]
+    def _seedmean(cfg):
+        return _npk.mean([_npk.asarray(d["methods"]["simclr_plain"][cfg]["f1s"], dtype=float) for d in reps], axis=0)
+    plain8 = _seedmean("clin+derm|8view|late")
+    plain_derm = _seedmean("derm|8view")
+    anch8 = _npk.asarray(ind_a8["f1s"], dtype=float)
+    fz8 = _npk.asarray(fz_f1s, dtype=float)
+    msp_k = load("milk_split.json")
+    lora2 = (_npk.asarray(msp_k["dinov2_b_lora"]["f1s"], dtype=float) + _npk.asarray(lora_f1s, dtype=float)) / 2.0  # two LoRA runs
+    rin = _npk.asarray(msp_k["resnet18_in"]["f1s"], dtype=float)
+    macro(macros, "krSslSeeds", str(len(reps)))
+    macro(macros, "krLoraFOne", fmt_plain(lora2.mean(), 1))
+    macro(macros, "krFrzFOne", fmt_plain(fz8.mean(), 1))
+    macro(macros, "krPlainFOne", fmt_plain(plain8.mean(), 1))
+    macro(macros, "krPlainDermFOne", fmt_plain(plain_derm.mean(), 1))
+    macro(macros, "krAnchFOne", fmt_plain(anch8.mean(), 1))
+
+    def _row(bench, a_lab, b_lab, a, b, t, key=None):
+        if key:  # macros for the text: difference, interval, folds won
+            macro(macros, f"kr{key}", fmt_plain(t["mean"], 1, signed=True))
+            macro(macros, f"kr{key}Lo", fmt_plain(t["ci95"][0], 1))
+            macro(macros, f"kr{key}Hi", fmt_plain(t["ci95"][1], 1))
+            macro(macros, f"kr{key}Wins", str(int(t["wins"])))
+            macro(macros, f"kr{key}Abs", fmt_plain(abs(t["mean"]), 1))
+        return (f"{bench} & {a_lab} & {b_lab} & {a:.1f} & {b:.1f} & ${t['mean']:+.1f}$ "
+                f"[${t['ci95'][0]:.1f}$, ${t['ci95'][1]:.1f}$] & {int(t['wins'])}/5\\\\")
+    def _sat(b, a, bb, comp, met):
+        sp = flk[b]["scores_per_fold"]
+        return sum(sp[a][met]) / 5.0, sum(sp[bb][met]) / 5.0, flk[b][comp][met]
+    def _milk(a, b):
+        return a.mean(), b.mean(), _nb_test(a - b)
+    def _grp(t):
+        return f"\\multicolumn{{7}}{{@{{}}l}}{{\\emph{{{t}}}}}\\\\"
+    up_l, up_b = "One upload, CLIP-L", "One upload, DINOv2-B"
+    kr = [
+        _grp("One upload against the best method without a foundation encoder"),
+        _row("VertiBench", up_l, "SplitNN (reproduced)", *_sat("vb", "upload_clip_l14", "splitnn", "upload_clip_l14_vs_splitnn", "acc"), key="VbUpSn"),
+        _row("WorldStrat", up_l, "VertiBench split recipe", *_sat("ws", "upload_clip_l14", "split_vb", "upload_clip_l14_vs_split_vb", "f1"), key="WsUpSn"),
+        _row("MILK10k", up_b, "ResNet-18 split, ImageNet", *_milk(fz8, rin), key="MkUpSn"),
+        _grp("Interaction with the same foundation encoder"),
+        _row("VertiBench", "LoRA split, CLIP-L$^a$", up_l, *_sat("vb", "lora_l14_lr1e-4", "upload_clip_l14", "lora_l14_lr1e-4_vs_upload_clip_l14", "acc"), key="VbLoraUp"),
+        _row("WorldStrat", "LoRA split, CLIP-L", up_l, *_sat("ws", "lora_l14", "upload_clip_l14", "lora_l14_vs_upload_clip_l14", "f1"), key="WsLoraUp"),
+        _row("MILK10k", "LoRA split, DINOv2-B$^b$", up_b, *_milk(lora2, fz8), key="MkLoraUp"),
+        _grp("Local adaptation without labels, then one upload (MILK10k, DINOv2-B)"),
+        _row("MILK10k", "SimCLR, anchored (pre-specified)", up_b, *_milk(anch8, fz8), key="MkAnchUp"),
+        _row("MILK10k", f"SimCLR, unanchored$^c$", up_b, *_milk(plain8, fz8), key="MkPlainUp"),
+        _row("MILK10k", f"SimCLR, unanchored$^c$", "LoRA split, DINOv2-B$^b$", *_milk(plain8, lora2), key="MkPlainLora"),
+    ]
+    write_text("tab_keyresults.tex", "\n".join(kr))
+    # second photograph after local SimCLR (seed mean), and LoRA with both parties (two-run mean) for tab:secondview
+    sec_k = _nb_test(plain8 - plain_derm)
+    macro(macros, "krPlainSecond", fmt_plain(sec_k["mean"], 1, signed=True))
+    macro(macros, "krPlainSecondLo", fmt_plain(sec_k["ci95"][0], 1))
+    macro(macros, "krPlainSecondHi", fmt_plain(sec_k["ci95"][1], 1))
+    macro(macros, "krPlainSecondWins", str(int(sec_k["wins"])))
+    macro(macros, "krPlainSecondAbs", fmt_plain(abs(sec_k["mean"]), 1))
+    macro(macros, "krPlainSeedSd", fmt_plain(float(_npk.std([_npk.mean(d["methods"]["simclr_plain"]["clin+derm|8view|late"]["f1s"]) for d in reps], ddof=1)) if len(reps) > 1 else 0.0, 1))
+    print("key results:", [round(float(x), 2) for x in (plain8.mean(), lora2.mean(), fz8.mean())], "seeds", len(reps))
+
     # ------------------------------------------------------------------ Stage 34: CIFAR-100 quadrants (complementary views)
     c100 = load("cifar100_comp_analysis.json")
     req_cells = ("oneupload|full", "oneupload|1q", "oneupload|4q", "frozen_split|1q", "frozen_split|4q", "lora_split|1q", "lora_split|4q")
@@ -445,22 +510,22 @@ def main():
         inter_m = float(ct["interaction_delta"]["mean"])
         inter_s = float(ct["interaction_delta"]["std"])
 
-        macro(macros, f"scComp{tag}Full", fmt_plain(full_m))
-        macro(macros, f"scComp{tag}OneQ", fmt_plain(u1_m))
-        macro(macros, f"scComp{tag}FourQ", fmt_plain(u4_m))
-        macro(macros, f"scComp{tag}FrzOneQ", fmt_plain(f1_m))
-        macro(macros, f"scComp{tag}FrzFourQ", fmt_plain(f4_m))
-        macro(macros, f"scComp{tag}LoraOneQ", fmt_plain(l1_m))
-        macro(macros, f"scComp{tag}LoraFourQ", fmt_plain(l4_m))
-        macro(macros, f"scComp{tag}CompFrz", fmt_plain(ct["comp_gain_frozen"]["mean"], signed=True))
-        macro(macros, f"scComp{tag}CompUp", fmt_plain(u4_m - u1_m, signed=True))
-        macro(macros, f"scComp{tag}CompLora", fmt_plain(ct["comp_gain_lora"]["mean"], signed=True))
-        macro(macros, f"scComp{tag}AdaptOneQ", fmt_plain(ct["adapt_gain_1q"]["mean"], signed=True))
-        macro(macros, f"scComp{tag}AdaptFourQ", fmt_plain(ct["adapt_gain_4q"]["mean"], signed=True))
-        macro(macros, f"scComp{tag}Inter", fmt_plain(inter_m, signed=True))
-        macro(macros, f"scComp{tag}InterSd", fmt_plain(inter_s))
-        macro(macros, f"scComp{tag}RecipeOneQ", fmt_plain(ct["recipe_shift_1q"]["mean"], signed=True))
-        macro(macros, f"scComp{tag}RecipeFourQ", fmt_plain(ct["recipe_shift_4q"]["mean"], signed=True))
+        macro(macros, f"scComp{tag}Full", fmt_plain(full_m, 1))
+        macro(macros, f"scComp{tag}OneQ", fmt_plain(u1_m, 1))
+        macro(macros, f"scComp{tag}FourQ", fmt_plain(u4_m, 1))
+        macro(macros, f"scComp{tag}FrzOneQ", fmt_plain(f1_m, 1))
+        macro(macros, f"scComp{tag}FrzFourQ", fmt_plain(f4_m, 1))
+        macro(macros, f"scComp{tag}LoraOneQ", fmt_plain(l1_m, 1))
+        macro(macros, f"scComp{tag}LoraFourQ", fmt_plain(l4_m, 1))
+        macro(macros, f"scComp{tag}CompFrz", fmt_plain(ct["comp_gain_frozen"]["mean"], 1, signed=True))
+        macro(macros, f"scComp{tag}CompUp", fmt_plain(u4_m - u1_m, 1, signed=True))
+        macro(macros, f"scComp{tag}CompLora", fmt_plain(ct["comp_gain_lora"]["mean"], 1, signed=True))
+        macro(macros, f"scComp{tag}AdaptOneQ", fmt_plain(ct["adapt_gain_1q"]["mean"], 1, signed=True))
+        macro(macros, f"scComp{tag}AdaptFourQ", fmt_plain(ct["adapt_gain_4q"]["mean"], 1, signed=True))
+        macro(macros, f"scComp{tag}Inter", fmt_plain(inter_m, 1, signed=True))
+        macro(macros, f"scComp{tag}InterSd", fmt_plain(inter_s, 1))
+        macro(macros, f"scComp{tag}RecipeOneQ", fmt_plain(ct["recipe_shift_1q"]["mean"], 1, signed=True))
+        macro(macros, f"scComp{tag}RecipeFourQ", fmt_plain(ct["recipe_shift_4q"]["mean"], 1, signed=True))
 
         tab_c100.append(
             f"{label} (1q) & {fmt(u1_m)}$\\pm${fmt(u1_s)} & {fmt(f1_m)}$\\pm${fmt(f1_s)} & "
@@ -481,10 +546,10 @@ def main():
     if ssl_ok:
         s1, s4 = ssl_cells["ssl|1q"], ssl_cells["ssl|4q"]
         vals = (
-            fmt_plain(s1["acc"]), fmt_plain(s4["acc"]), fmt_plain(s1["acc_std"]), fmt_plain(s4["acc_std"]),
+            fmt_plain(s1["acc"], 1), fmt_plain(s4["acc"], 1), fmt_plain(s1["acc_std"], 1), fmt_plain(s4["acc_std"], 1),
             f"{100 * ssl_an['1q']['recovered_share']:.0f}", f"{100 * ssl_an['4q']['recovered_share']:.0f}",
-            fmt_plain(ssl_an["comp_gain_ssl"], signed=True),
-            fmt_plain(ssl_an["4q"]["lora"] - ssl_an["4q"]["ssl"]),
+            fmt_plain(ssl_an["comp_gain_ssl"], 1, signed=True),
+            fmt_plain(ssl_an["4q"]["lora"] - ssl_an["4q"]["ssl"], 1),
         )
     else:
         vals = (PENDING,) * len(names)
