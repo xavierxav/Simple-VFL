@@ -1,0 +1,16 @@
+{
+  "id": "xavierdesprez/simple-vfl-ws-gpua",
+  "title": "Simple-VFL WS gpua",
+  "code_file": "ws_gpu_kernel.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "kernel_sources": ["xavierdesprez/simple-vfl-ws-pack0", "xavierdesprez/simple-vfl-ws-pack1"],
+  "competition_sources": [],
+  "model_sources": [],
+  "machine_shape": "NvidiaTeslaT4"
+}

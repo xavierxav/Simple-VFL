@@ -1,0 +1,19 @@
+{
+ "encoder": "clip_b16",
+ "1q": {
+  "ssl": 45.096666666666664,
+  "ssl_sd": 0.0472581562625247,
+  "oneupload": 39.82,
+  "lora": 55.47666666666667,
+  "recovered_share": 0.33702363210559916
+ },
+ "4q": {
+  "ssl": 64.12,
+  "ssl_sd": 0.26000000000000867,
+  "oneupload": 56.61666666666667,
+  "lora": 77.77333333333333,
+  "recovered_share": 0.3546557428706479
+ },
+ "comp_gain_ssl": 19.02333333333334,
+ "reading": "recovers less than half of the gain"
+}

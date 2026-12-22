@@ -1,0 +1,16 @@
+{
+  "id": "xavierdesprez/simple-vfl-milk-s33",
+  "title": "Simple-VFL MILK s33",
+  "code_file": "milk_s33_kernel.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "model_sources": [],
+  "machine_shape": "NvidiaTeslaT4"
+}

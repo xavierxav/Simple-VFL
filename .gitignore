@@ -50,3 +50,18 @@ htmlcov/
 
 # Experiment logs
 experiments/
+
+# paper result files (small)
+!paper_results/*.npz
+
+# LaTeX build artifacts of the paper
+paper/src/main.aux
+paper/src/main.bbl
+paper/src/main.blg
+paper/src/main.out
+paper/src/main.pdf
+paper/src/main.fdb_latexmk
+paper/src/main.fls
+
+# Autonomous job watcher runtime state
+.oc-watch/
