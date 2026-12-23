@@ -73,8 +73,7 @@ def load_satellite_metadata(data_root: str, label_type: str) -> pd.DataFrame:
     df = df.rename(columns={df.columns[0]: "POI"})
     df = df.loc[~df["POI"].isin(SATELLITE_EXCLUDED_POIS)]
 
-    columns = ["POI", "IPCC Class"]
-    metadata = df[columns].drop_duplicates().reset_index(drop=True)
+    metadata = df[["POI", "IPCC Class"]].drop_duplicates().reset_index(drop=True)
 
     label_mappings = LabelMappings(label_type)
 
@@ -116,24 +115,13 @@ def load_datasets(args):
         train_val, test = train_test_split(range(len(y)), test_size=0.2, random_state=42, stratify=y)
         train, val = train_test_split(train_val, test_size=0.25, random_state=args.runtime.seed, stratify=y[train_val])
 
-        scaler = StandardScaler()
-        X_train = scaler.fit_transform(X[train])
-        X_val = scaler.transform(X[val])
-        X_test = scaler.transform(X[test])
-
-        train_data = dataset_class(data=X_train, labels=y[train])
-        val_data = dataset_class(data=X_val, labels=y[val])
-        test_data = dataset_class(data=X_test, labels=y[test])
-
-        return train_data, val_data, test_data
+        scaler = StandardScaler().fit(X[train])
+        return tuple(dataset_class(data=scaler.transform(X[idx]), labels=y[idx]) for idx in (train, val, test))
 
     elif "sentinel" in args.dataset.dataset_name.lower() or "spot" in args.dataset.dataset_name.lower():
         metadata = load_satellite_metadata(args.dataset.data_root, args.dataset.label_type)
-        train_pois, val_pois, test_pois = split_satellite_metadata(metadata, args.runtime.seed)
-
         dataset = dataset_class(dataset_dict=args.dataset, metadata=metadata, k=args.k)
-
-        return Subset(dataset, train_pois), Subset(dataset, val_pois), Subset(dataset, test_pois)
+        return tuple(Subset(dataset, pois) for pois in split_satellite_metadata(metadata, args.runtime.seed))
 
     elif "vertibench" in args.dataset.dataset_name.lower():
         test_dataset = dataset_class(args, split="test")
@@ -142,14 +130,10 @@ def load_datasets(args):
         features_instead = args.dataset.get("features_instead") or "Vertibench"
         data_path = os.path.join(args.dataset.data_root, "satellite_dataset", features_instead)
         train_val_labels = np.load(os.path.join(data_path, "label_train.npy"))
-        if args.dataset.get("train_on_all"):
-            train_indices = list(range(len(train_val_labels)))
-        else:
-            train_indices, _ = train_test_split(
-                range(len(train_val_labels)), test_size=0.15, random_state=args.runtime.seed, stratify=train_val_labels
-            )
-        _, val_indices = train_test_split(
+        train_indices, val_indices = train_test_split(
             range(len(train_val_labels)), test_size=0.15, random_state=args.runtime.seed, stratify=train_val_labels
         )
+        if args.dataset.get("train_on_all"):
+            train_indices = list(range(len(train_val_labels)))
 
         return Subset(train_val_dataset, train_indices), Subset(train_val_dataset, val_indices), test_dataset

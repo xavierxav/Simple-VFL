@@ -49,13 +49,8 @@ class SatelliteDataset(Dataset):
         self.metadata = metadata
         self.k = k
         self.dataset_name = dataset_dict.dataset_name
-
-        transform_list = []
-        if self.flips:
-            transform_list.append(transforms.RandomHorizontalFlip())
-            transform_list.append(transforms.RandomVerticalFlip())
-
-        self.transform = transforms.Compose(transform_list) if transform_list else None
+        flips = [transforms.RandomHorizontalFlip(), transforms.RandomVerticalFlip()] if self.flips else []
+        self.transform = transforms.Compose(flips)
 
     def __len__(self):
         return len(self.metadata)
@@ -70,10 +65,9 @@ class SatelliteDataset(Dataset):
             image = image[1:4, :, :]
         return image
 
-    def _apply_transform(self, image):
-        if self.transform is not None:
-            image = self.transform(image)
-        return image
+    def _poi_and_label(self, idx):
+        row = self.metadata.iloc[idx]
+        return row["POI"], row["label"]
 
     def get_spot_image(self, poi):
         if self.spot_features_instead is not None:
@@ -84,7 +78,7 @@ class SatelliteDataset(Dataset):
         else:
             path = os.path.join(self.root, "satellite_dataset", "hr_dataset", poi, f"{poi}_ps.tiff")
             image = self._load_image(path)
-        return self._apply_transform(image)
+        return self.transform(image)
 
     def get_sentinel_image(self, poi, n):
         if self.feature_instead is not None:
@@ -95,35 +89,23 @@ class SatelliteDataset(Dataset):
         else:
             path = os.path.join(self.root, "satellite_dataset", "lr_dataset", poi, "L2A", f"{poi}-{n}-L2A_data.tiff")
             image = self._load_image(path)
-        return self._apply_transform(image)
+        return self.transform(image)
 
 
 class SentinelDataset(SatelliteDataset):
     """Return the ``k`` first Sentinel views of each POI as a list of tensors."""
 
-    def __init__(self, dataset_dict, metadata, k):
-        super().__init__(dataset_dict, metadata, k)
-
     def __getitem__(self, idx):
-        poi = self.metadata.iloc[idx]["POI"]
-        label = self.metadata.iloc[idx]["label"]
-        images = []
-        for n in range(1, self.k + 1):
-            images.append(self.get_sentinel_image(poi, n))
-        return images, label
+        poi, label = self._poi_and_label(idx)
+        return [self.get_sentinel_image(poi, n) for n in range(1, self.k + 1)], label
 
 
 class SPOTDataset(SatelliteDataset):
     """Return the SPOT view of each POI, wrapped in a one-element list for consistency."""
 
-    def __init__(self, dataset_dict, metadata, k=1):
-        super().__init__(dataset_dict, metadata, k)
-
     def __getitem__(self, idx):
-        poi = self.metadata.iloc[idx]["POI"]  # Get the POI corresponding to the index
-        label = self.metadata.iloc[idx]["label"]
-        image = self.get_spot_image(poi)
-        return [image], label
+        poi, label = self._poi_and_label(idx)
+        return [self.get_spot_image(poi)], label
 
 
 class SPOTAndSentinelDataset(SatelliteDataset):
@@ -133,31 +115,18 @@ class SPOTAndSentinelDataset(SatelliteDataset):
     ``features_instead`` respectively.
     """
 
-    def __init__(self, dataset_dict, metadata, k=17):
-        super().__init__(dataset_dict, metadata, k)
-
     def __getitem__(self, idx):
-        poi = self.metadata.iloc[idx]["POI"]
-        label = self.metadata.iloc[idx]["label"]
-        images = []
-        images.append(self.get_spot_image(poi))
-        for n in range(1, 17):
-            images.append(self.get_sentinel_image(poi, n))
-        return images, label
+        poi, label = self._poi_and_label(idx)
+        return [self.get_spot_image(poi)] + [self.get_sentinel_image(poi, n) for n in range(1, 17)], label
 
 
 class HorizontalSentinelDataset(SatelliteDataset):
     """Return one random Sentinel view per POI (horizontal-FL simulation)."""
 
-    def __init__(self, dataset_dict, metadata, k):
-        super().__init__(dataset_dict, metadata, k)
-
     def __getitem__(self, idx):
-        poi = self.metadata.iloc[idx]["POI"]
+        poi, label = self._poi_and_label(idx)
         n = random.randint(1, 16)
-        label = self.metadata.iloc[idx]["label"]
-        image = self.get_sentinel_image(poi, n)
-        return [image], label
+        return [self.get_sentinel_image(poi, n)], label
 
 
 class HorizontalSPOTAndSentinelDataset(SatelliteDataset):
@@ -167,18 +136,10 @@ class HorizontalSPOTAndSentinelDataset(SatelliteDataset):
     simulates horizontal federated learning over all the available views.
     """
 
-    def __init__(self, dataset_dict, metadata, k):
-        super().__init__(dataset_dict, metadata, k)
-
     def __getitem__(self, idx):
-        poi = self.metadata.iloc[idx]["POI"]
-        label = self.metadata.iloc[idx]["label"]
+        poi, label = self._poi_and_label(idx)
         n = random.randint(0, 16)
-        if n == 0:
-            image = self.get_spot_image(poi)
-        else:
-            image = self.get_sentinel_image(poi, n)
-        return [image], label
+        return [self.get_spot_image(poi) if n == 0 else self.get_sentinel_image(poi, n)], label
 
 
 class HorizontalSPOTAndOneSentinelDataset(SatelliteDataset):
@@ -189,8 +150,7 @@ class HorizontalSPOTAndOneSentinelDataset(SatelliteDataset):
     """
 
     def __getitem__(self, idx):
-        poi = self.metadata.iloc[idx]["POI"]
-        label = self.metadata.iloc[idx]["label"]
+        poi, label = self._poi_and_label(idx)
         n = random.randint(1, 16)
         return [self.get_spot_image(poi), self.get_sentinel_image(poi, n)], label
 
@@ -209,32 +169,27 @@ class VertibenchData(Dataset):
         self.k = args.k
         self.split = split
         self.rgb = args.dataset.get("rgb", False)
-        self.ys = np.load(os.path.join(self.data_path, f"label_{self.split}.npy"))
-        self.ys = torch.from_numpy(self.ys).long()
+        self.ys = torch.from_numpy(np.load(os.path.join(self.data_path, f"label_{self.split}.npy"))).long()
 
     def __len__(self):
         return len(self.ys)
 
+    def _load_view(self, party, index):
+        return np.load(os.path.join(self.data_path, f"satellite_party{party}_{self.split}_{index}.npy"))
+
     def __getitem__(self, index):
-        Xs = []
-        for i in range(self.k):
-            view = np.load(os.path.join(self.data_path, f"satellite_party{i}_{self.split}_{index}.npy"))
-            if self.rgb:
-                view = view[[3, 2, 1]]
-            Xs.append(view)
-        return [torch.from_numpy(X).float() for X in Xs], self.ys[index]
+        views = [self._load_view(party, index) for party in range(self.k)]
+        if self.rgb:
+            views = [view[[3, 2, 1]] for view in views]
+        return [torch.from_numpy(view).float() for view in views], self.ys[index]
 
 
 class VertibenchHorizontal(VertibenchData):
     """Return one random VertiBench party view per sample (horizontal-FL simulation)."""
 
-    def __init__(self, args, split):
-        super().__init__(args, split)
-
     def __getitem__(self, index):
-        i = random.randint(0, self.k - 1)
-        X = np.load(os.path.join(self.data_path, f"satellite_party{i}_{self.split}_{index}.npy"))
-        return [torch.from_numpy(X).float()], self.ys[index]
+        view = self._load_view(random.randint(0, self.k - 1), index)
+        return [torch.from_numpy(view).float()], self.ys[index]
 
 
 class VertibenchIsolated(VertibenchData):
@@ -245,6 +200,4 @@ class VertibenchIsolated(VertibenchData):
         self.party_id = args.dataset.party_id
 
     def __getitem__(self, index):
-        Xs = []
-        Xs.append(np.load(os.path.join(self.data_path, f"satellite_party{self.party_id}_{self.split}_{index}.npy")))
-        return [torch.from_numpy(X).float() for X in Xs], self.ys[index]
+        return [torch.from_numpy(self._load_view(self.party_id, index)).float()], self.ys[index]

@@ -11,6 +11,16 @@ from .mlp import MLP4_Credit
 # Use the same logger as in the main file
 logger = logging.getLogger(__name__)
 
+FEATURE_DIM = 1536  # DINOv2 ViT-g/14 class token
+
+
+def _encoder(hidden_dim, in_dim=FEATURE_DIM):
+    return nn.Sequential(nn.Linear(in_dim, hidden_dim), nn.BatchNorm1d(hidden_dim), nn.ReLU())
+
+
+def _classifier(hidden_dim, num_classes, in_dim=FEATURE_DIM):
+    return _encoder(hidden_dim, in_dim).append(nn.Linear(hidden_dim, num_classes))
+
 
 class CompleteModel(nn.Module):
     """General container for SplitNN and aggregation models.
@@ -83,35 +93,16 @@ class SatelliteFeaturesCentralized(CompleteModel):
     """
 
     def __init__(self, args):
-        # No local encoder: the features are already the party views.
-        local_models = [nn.Identity() for _ in range(args.k)]
-
-        # Create the global model
-        global_model = nn.Linear(1536 * args.k, args.dataset.num_classes)
-
-        super().__init__(models=local_models + [global_model], args=args)
+        global_model = nn.Linear(FEATURE_DIM * args.k, args.dataset.num_classes)
+        super().__init__([nn.Identity() for _ in range(args.k)] + [global_model], args)
 
 
 class SatelliteFeaturesCentralized2layers(CompleteModel):
-    """
-    Same model as SatelliteFeaturesCentralized but with 2 layers in the global model.
-    """
+    """Same model as SatelliteFeaturesCentralized but with 2 layers in the global model."""
 
     def __init__(self, args):
-        self.hidden_dim = args.hidden_dim
-        # Create identity models for local models
-        local_models = [nn.Identity() for _ in range(args.k)]
-
-        # Create the global model
-        global_model = nn.Sequential(
-            nn.Linear(1536 * args.k, self.hidden_dim),
-            nn.BatchNorm1d(self.hidden_dim),
-            nn.ReLU(),
-            nn.Linear(self.hidden_dim, args.dataset.num_classes),
-        )
-
-        # Call the parent class constructor
-        super().__init__(models=local_models + [global_model], args=args)
+        global_model = _classifier(args.hidden_dim, args.dataset.num_classes, in_dim=FEATURE_DIM * args.k)
+        super().__init__([nn.Identity() for _ in range(args.k)] + [global_model], args)
 
 
 class SpecialModel(CompleteModel):
@@ -124,38 +115,23 @@ class SpecialModel(CompleteModel):
     """
 
     def __init__(self, args):
+        shared_encoder = _encoder(args.hidden_dim)
+        head = nn.Linear(args.hidden_dim * args.k, args.dataset.num_classes)
+        super().__init__([shared_encoder, head], args)
         self.k = args.k
-        self.hidden_dim = args.hidden_dim
-        shared_weights_layer = nn.Sequential(
-            nn.Linear(1536, self.hidden_dim), nn.BatchNorm1d(self.hidden_dim), nn.ReLU()
-        )
-
-        # Create the global model
-        non_shared_weights_layer = nn.Linear(self.hidden_dim * args.k, args.dataset.num_classes)
-
-        super().__init__(models=[shared_weights_layer, non_shared_weights_layer], args=args)
 
     def forward(self, features):
-        bottom_outputs = [self.models[0](features[i]) for i in range(self.k)]  # we apply the same model to both data
+        bottom_outputs = [self.models[0](view) for view in features[: self.k]]
         return bottom_outputs, self.models[-1](torch.cat(bottom_outputs, dim=1))
 
 
 class CreditModel(CompleteModel):
-    """SplitNN for the credit dataset: two MLP encoders and a linear head."""
+    """SplitNN for the credit dataset: two MLP encoders (the views have different widths) and a linear head."""
 
     def __init__(self, args):
         local_models = [MLP4_Credit(11, args.hidden_dim), MLP4_Credit(12, args.hidden_dim)]
-
-        # Create the global model
         global_model = nn.Linear(args.hidden_dim * 2, args.dataset.num_classes)
-
-        super().__init__(models=local_models + [global_model], args=args)
-
-    def forward(self, features):
-        # The two views have different widths, so each one has its own encoder.
-        bottom_outputs = [self.models[0](features[0]), self.models[1](features[1])]
-
-        return bottom_outputs, self.models[-1](torch.cat(bottom_outputs, dim=1))
+        super().__init__(local_models + [global_model], args)
 
 
 class AggregationModel(CompleteModel):
@@ -166,27 +142,11 @@ class AggregationModel(CompleteModel):
     """
 
     def __init__(self, args):
-        # Create a list of local models
-        local_model = [
-            nn.Sequential(
-                nn.Linear(1536, args.hidden_dim),
-                nn.BatchNorm1d(args.hidden_dim),
-                nn.ReLU(),
-                nn.Linear(args.hidden_dim, args.dataset.num_classes),
-            )
-            for _ in range(args.k)
-        ]
-
-        super().__init__(models=local_model, args=args)
-        self.k = args.k
+        super().__init__([_classifier(args.hidden_dim, args.dataset.num_classes) for _ in range(args.k)], args)
 
     def forward(self, x):
-        bottom_outputs = [self.models[i](x[i]) for i in range(self.k)]
-
-        # Aggregate outputs by averaging over parties
-        final_output = torch.stack(bottom_outputs).mean(dim=0)
-
-        return bottom_outputs, final_output
+        bottom_outputs = [model(view) for model, view in zip(self.models, x, strict=False)]
+        return bottom_outputs, torch.stack(bottom_outputs).mean(dim=0)
 
 
 class FederatedAggregationModel(CompleteModel):
@@ -198,28 +158,16 @@ class FederatedAggregationModel(CompleteModel):
     """
 
     def __init__(self, args):
-        # Create a single local model with 2 layers
-        local_model = nn.Sequential(
-            nn.Linear(1536, args.hidden_dim),
-            nn.BatchNorm1d(args.hidden_dim),
-            nn.ReLU(),
-            nn.Linear(args.hidden_dim, args.dataset.num_classes),
-        )
-
-        super().__init__(models=[local_model], args=args)
+        super().__init__([_classifier(args.hidden_dim, args.dataset.num_classes)], args)
         self.k = args.k
 
     def forward(self, x):
-        bottom_outputs = [self.models[0](x[i]) for i in range(self.k)]
-
-        # Aggregate outputs by averaging over parties
-        final_output = torch.stack(bottom_outputs).mean(dim=0)
-
-        return bottom_outputs, final_output
+        bottom_outputs = [self.models[0](view) for view in x[: self.k]]
+        return bottom_outputs, torch.stack(bottom_outputs).mean(dim=0)
 
 
 class SPOTandSentinelAggregationModel(CompleteModel):
-    """Late-fusion model combining one SPOT view and ``k - 1`` Sentinel views.
+    """Late-fusion model combining one SPOT view (``x[0]``) and ``k - 1`` Sentinel views.
 
     The SPOT view goes through ``models[0]``. Every Sentinel view goes through
     ``models[1]`` and is scaled by ``sentinel_weight / (k - 1)``, so the Sentinel
@@ -227,34 +175,15 @@ class SPOTandSentinelAggregationModel(CompleteModel):
     """
 
     def __init__(self, args):
-        self.hidden_dim = args.hidden_dim
-        self.num_classes = args.dataset.num_classes
-        self.sentinel_weight = args.sentinel_weight
-        # models[0] is the SPOT encoder; models[1] is shared by all Sentinel views.
-        local_model_spot = nn.Sequential(
-            nn.Linear(1536, self.hidden_dim),
-            nn.BatchNorm1d(self.hidden_dim),
-            nn.ReLU(),
-            nn.Linear(self.hidden_dim, self.num_classes),
-        )
-        local_model_sentinel = nn.Sequential(
-            nn.Linear(1536, self.hidden_dim),
-            nn.BatchNorm1d(self.hidden_dim),
-            nn.ReLU(),
-            nn.Linear(self.hidden_dim, self.num_classes),
-        )
-
-        super().__init__(models=[local_model_spot, local_model_sentinel], args=args)
+        super().__init__([_classifier(args.hidden_dim, args.dataset.num_classes) for _ in range(2)], args)
         self.k = args.k
+        self.sentinel_weight = args.sentinel_weight
 
     def forward(self, x):
-        # x[0] is the SPOT view; x[1:] are the Sentinel revisits.
-        bottom_outputs = []
-        bottom_outputs.append(self.models[0](x[0]))
-        for i in range(1, self.k):
-            bottom_outputs.append(self.models[1](x[i]) / (self.k - 1) * self.sentinel_weight)
-        final_output = torch.sum(torch.stack(bottom_outputs, dim=0), dim=0)
-        return bottom_outputs, final_output
+        spot_logits = self.models[0](x[0])
+        sentinel_logits = [self.models[1](view) / (self.k - 1) * self.sentinel_weight for view in x[1 : self.k]]
+        bottom_outputs = [spot_logits, *sentinel_logits]
+        return bottom_outputs, torch.stack(bottom_outputs).sum(dim=0)
 
 
 class SPOTandSentinelMeanEmbeddingModel(CompleteModel):
@@ -267,27 +196,14 @@ class SPOTandSentinelMeanEmbeddingModel(CompleteModel):
     """
 
     def __init__(self, args):
-        self.k = args.k
-        self.hidden_dim = args.hidden_dim
-        spot_encoder = nn.Sequential(
-            nn.Linear(1536, self.hidden_dim),
-            nn.BatchNorm1d(self.hidden_dim),
-            nn.ReLU(),
-        )
-        sentinel_encoder = nn.Sequential(
-            nn.Linear(1536, self.hidden_dim),
-            nn.BatchNorm1d(self.hidden_dim),
-            nn.ReLU(),
-        )
-        head = nn.Linear(2 * self.hidden_dim, args.dataset.num_classes)
-        super().__init__(models=[spot_encoder, sentinel_encoder, head], args=args)
+        spot_encoder, sentinel_encoder = _encoder(args.hidden_dim), _encoder(args.hidden_dim)
+        head = nn.Linear(2 * args.hidden_dim, args.dataset.num_classes)
+        super().__init__([spot_encoder, sentinel_encoder, head], args)
 
     def forward(self, x):
-        spot_embedding = self.models[0](x[0])
-        sentinel_embeddings = torch.stack([self.models[1](view) for view in x[1:]], dim=0)
-        sentinel_embedding = sentinel_embeddings.mean(dim=0)
-        final_output = self.models[2](torch.cat([spot_embedding, sentinel_embedding], dim=1))
-        return [spot_embedding, sentinel_embedding], final_output
+        sentinel_embedding = torch.stack([self.models[1](view) for view in x[1:]]).mean(dim=0)
+        bottom_outputs = [self.models[0](x[0]), sentinel_embedding]
+        return bottom_outputs, self.models[2](torch.cat(bottom_outputs, dim=1))
 
 
 class SPOTandSentinelSharedConcatModel(CompleteModel):
@@ -300,26 +216,13 @@ class SPOTandSentinelSharedConcatModel(CompleteModel):
     """
 
     def __init__(self, args):
-        self.k = args.k
-        self.hidden_dim = args.hidden_dim
-        spot_encoder = nn.Sequential(
-            nn.Linear(1536, self.hidden_dim),
-            nn.BatchNorm1d(self.hidden_dim),
-            nn.ReLU(),
-        )
-        sentinel_encoder = nn.Sequential(
-            nn.Linear(1536, self.hidden_dim),
-            nn.BatchNorm1d(self.hidden_dim),
-            nn.ReLU(),
-        )
-        head = nn.Linear(self.hidden_dim * args.k, args.dataset.num_classes)
-        super().__init__(models=[spot_encoder, sentinel_encoder, head], args=args)
+        spot_encoder, sentinel_encoder = _encoder(args.hidden_dim), _encoder(args.hidden_dim)
+        head = nn.Linear(args.hidden_dim * args.k, args.dataset.num_classes)
+        super().__init__([spot_encoder, sentinel_encoder, head], args)
 
     def forward(self, x):
-        spot_embedding = self.models[0](x[0])
-        sentinel_embeddings = [self.models[1](view) for view in x[1:]]
-        final_output = self.models[2](torch.cat([spot_embedding, *sentinel_embeddings], dim=1))
-        return [spot_embedding, *sentinel_embeddings], final_output
+        bottom_outputs = [self.models[0](x[0])] + [self.models[1](view) for view in x[1:]]
+        return bottom_outputs, self.models[2](torch.cat(bottom_outputs, dim=1))
 
 
 class SentinelSplitNN(CompleteModel):
@@ -332,46 +235,25 @@ class SentinelSplitNN(CompleteModel):
     """
 
     def __init__(self, args):
-        self.k = args.k
-        self.hidden_dim = args.hidden_dim
-        local_models = [
-            nn.Sequential(
-                nn.Linear(1536, self.hidden_dim),
-                nn.BatchNorm1d(self.hidden_dim),
-                nn.ReLU(),
-            )
-            for _ in range(self.k)
-        ]
-        global_model = nn.Linear(self.hidden_dim * self.k, args.dataset.num_classes)
-        super().__init__(models=local_models + [global_model], args=args)
+        local_models = [_encoder(args.hidden_dim) for _ in range(args.k)]
+        global_model = nn.Linear(args.hidden_dim * args.k, args.dataset.num_classes)
+        super().__init__(local_models + [global_model], args)
 
 
 class VertibenchReproduction(CompleteModel):
     """ResNet-18 per party on raw VertiBench patches, then an MLP over the concatenation."""
 
     def __init__(self, args, kernel_size=9, channels=None):
-        # Create a single local model with 2 layers
         channels = channels or args.get("channels", 13)
-        self.k = args.k
-        self.hidden_dim = args.hidden_dim
-        self.output_dim = args.dataset.num_classes
         local_models = []
-        self.cut_dim = 0
-        for _ in range(self.k):
+        cut_dim = 0
+        for _ in range(args.k):
             resnet = resnet18(weights=None)
-            self.cut_dim += resnet.fc.in_features
+            cut_dim += resnet.fc.in_features
             resnet.fc = nn.Identity()
             resnet.conv1 = nn.Conv2d(channels, 64, kernel_size, stride=2, padding=3, bias=False)
             local_models.append(resnet)
-
-        super().__init__(models=local_models + [self.MLP()], args=args)
-
-    def MLP(self):
-        return nn.Sequential(
-            nn.Linear(self.cut_dim, self.hidden_dim), nn.ReLU(), nn.Linear(self.hidden_dim, self.output_dim)
+        global_model = nn.Sequential(
+            nn.Linear(cut_dim, args.hidden_dim), nn.ReLU(), nn.Linear(args.hidden_dim, args.dataset.num_classes)
         )
-
-    def forward(self, Xs):
-        local_outputs = [resnet(Xi.float()) for resnet, Xi in zip(self.models[:-1], Xs, strict=True)]
-        agg_input = torch.cat(local_outputs, dim=1)
-        return local_outputs, self.models[-1](agg_input)
+        super().__init__(local_models + [global_model], args)
