@@ -6,9 +6,7 @@ The archive is 8.2 GB compressed / 19 GiB on disk, so everything happens under
 
 import glob
 import os
-import re
 import shutil
-import statistics
 import subprocess
 import sys
 import time
@@ -82,53 +80,15 @@ features = glob.glob(os.path.join(feature_dir, "satellite_party*.npy"))
 print("feature files", len(features), flush=True)
 assert len(features) == 62832, len(features)
 
-print("=== gpu ===", flush=True)
-import torch  # noqa: E402
+sys.path.insert(0, os.path.join(REPO, "scripts", "kaggle"))
+from sweeps import run_sweeps  # noqa: E402
 
-print("torch", torch.__version__, "cuda", torch.cuda.is_available(), flush=True)
-if torch.cuda.is_available():
-    print(torch.cuda.get_device_name(0), flush=True)
-
-env = dict(os.environ, DATA_ROOT=DATA_ROOT, PYTHONPATH=REPO, PYTHONUNBUFFERED="1", HYDRA_FULL_ERROR="1")
-
-RUNS = [
-    ("vertical_2layers", ["+experiment_satellite_features=vertibench"]),
-    ("vertical_linear", ["+experiment_satellite_features=vertibench", "model=SatelliteFeaturesCentralized"]),
-    ("horizontal_1view", ["+experiment_satellite_features=vertibench_horizontal"]),
-]
-
-for name, overrides in RUNS:
-    print(f"\n===== START vertibench {name} =====", flush=True)
-    command = [
-        sys.executable,
-        "-m",
-        "simple_vfl",
-        "-m",
-        "--config-name=satellite",
-        *overrides,
-        "runtime.device=auto",
-        "runtime.num_workers=0",
-        f"hydra.sweep.dir=outputs/sweeps/vertibench_{name}",
-        "runtime.seed=0,1,2,3,4",
-    ]
-    result = subprocess.run(command, cwd=REPO, env=env, check=True)
-    print(f"===== END vertibench {name} exit={result.returncode} =====", flush=True)
-
-print("\n===== RESULTS (VertiBench) =====", flush=True)
-pattern = re.compile(r"Test accuracy:\s*([0-9.]+),\s*Test AUC:\s*([0-9.]+)")
-for name, _ in RUNS:
-    accuracies = []
-    aucs = []
-    for log_path in glob.glob(f"{REPO}/outputs/sweeps/vertibench_{name}/**/*.log", recursive=True):
-        with open(log_path, encoding="utf-8", errors="ignore") as handle:
-            for match in pattern.finditer(handle.read()):
-                accuracies.append(float(match.group(1)))
-                aucs.append(float(match.group(2)))
-    if len(accuracies) != 5:
-        raise RuntimeError(f"{name}: expected five test results, got {len(accuracies)}")
-    print(
-        f"{name}: n={len(accuracies)} "
-        f"acc={statistics.mean(accuracies) * 100:.2f} +/- {statistics.pstdev(accuracies) * 100:.2f} "
-        f"auc={statistics.mean(aucs) * 100:.2f} +/- {statistics.pstdev(aucs) * 100:.2f}",
-        flush=True,
-    )
+VERTIBENCH = "+experiment_satellite_features=vertibench"
+run_sweeps(
+    {
+        "vertibench_vertical_2layers": [VERTIBENCH],
+        "vertibench_vertical_linear": [VERTIBENCH, "model=SatelliteFeaturesCentralized"],
+        "vertibench_horizontal_1view": [f"{VERTIBENCH}_horizontal"],
+    },
+    data_root=DATA_ROOT,
+)
