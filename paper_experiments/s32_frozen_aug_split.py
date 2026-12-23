@@ -23,6 +23,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from pe_utils import amp, atomic_json, atomic_npz, nb_test  # noqa: E402
 RES = os.path.join(HERE, "..", "paper_results")
 OUTD = os.environ.get("PE_OUT", "/content/results")
 
@@ -33,28 +34,6 @@ HF_CLIP = {
 }
 
 
-def _atomic_json(path, obj):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp{os.getpid()}"
-    with open(tmp, "w") as fh:
-        json.dump(obj, fh, indent=1, default=float)
-    os.replace(tmp, path)
-
-
-def _atomic_npy(path, arr):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp{os.getpid()}.npy"
-    np.save(tmp, arr)
-    os.replace(tmp, path)
-
-
-def _atomic_npz(path, **arrays):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp{os.getpid()}.npz"
-    np.savez_compressed(tmp, **arrays)
-    os.replace(tmp, path)
-
-
 def _n_steps(n, bs):
     return n // bs + (1 if n % bs >= 2 else 0)
 
@@ -63,16 +42,6 @@ def _make_top(in_dim, n_cls):
     import torch.nn as nn
 
     return nn.Sequential(nn.Linear(in_dim, 1000), nn.BatchNorm1d(1000), nn.ReLU(), nn.Linear(1000, n_cls))
-
-
-def _amp():
-    import torch
-
-    if not torch.cuda.is_available():
-        return torch.autocast("cpu", enabled=False)
-    from pe_split import amp
-
-    return amp()
 
 
 def _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, n_cls, epochs, bs, seed, class_weight=None):
@@ -170,7 +139,7 @@ def vb_extract(encoders, aug_seeds):
                 if aug_gen is not None:
                     x = _augment(x, aug_gen)
                 x = (x - m) / s
-                with _amp():
+                with amp():
                     z = model(pixel_values=x).pooler_output.float()
                 z_np = z.cpu().numpy().astype(np.float16)
                 assert np.isfinite(z_np).all()
@@ -239,9 +208,9 @@ def vb_run(fold_ids, include_seed1=True):
                 P[s, te] = predict_proba(m, Xc[te]).cpu().numpy()
                 runs.append(metrics_from_proba(y[te], P[s, te]))
             per_fold.append(summarize(runs))
-        _atomic_npz(b16_up_npz, y=y, fold=fold, P=P)
+        atomic_npz(b16_up_npz, y=y, fold=fold, P=P)
         up_info = {"folds": per_fold, "oof_per_seed": summarize([metrics_from_proba(y, P[s]) for s in range(5)]), "done": True}
-        _atomic_json(b16_up_json, up_info)
+        atomic_json(b16_up_json, up_info)
         print("vb upload clip_b16", json.dumps(up_info["oof_per_seed"])[:160], flush=True)
 
     runs_cfg = [
@@ -280,7 +249,7 @@ def vb_run(fold_ids, include_seed1=True):
             b_tr = epochs * len(tr) * 16 * d * 2
             b_va = len(va) * 16 * d * 2
             b_te = len(te) * 16 * d * 2
-            _atomic_npz(pz, te=te, y=y[te], p=p.astype(np.float32))
+            atomic_npz(pz, te=te, y=y[te], p=p.astype(np.float32))
             info = {
                 "tag": tag,
                 "encoder": enc,
@@ -302,7 +271,7 @@ def vb_run(fold_ids, include_seed1=True):
                 "metrics": m,
                 "done": True,
             }
-            _atomic_json(path, info)
+            atomic_json(path, info)
             print(f"vb faug {tag} f{f}: acc={m['acc']:.2f} f1={m['f1']:.2f} ({secs:.1f}s)", flush=True)
 
 
@@ -335,7 +304,7 @@ def ws_extract(encoders, aug_seeds):
                     revs = np.stack([rng.choice(16, 4, replace=False) for _ in idx])
                     xa = _augment(D.spot_b(idx, 224, z=True), g)
                     xb = _augment(D.s2_b(idx, revs, RGB, 224, z=True).flatten(0, 1), g)
-                    with torch.no_grad(), _amp():
+                    with torch.no_grad(), amp():
                         fa = model(pixel_values=xa).pooler_output.float()
                         fb = model(pixel_values=xb).pooler_output.float().view(len(idx), 4, d).mean(1)
                     fa_np = fa.cpu().numpy().astype(np.float16)
@@ -386,7 +355,7 @@ def ws_run(fold_ids, include_seed1=True):
             b_tr = 10 * len(tr) * 2 * d * 2
             b_va = len(va) * 2 * d * 2
             b_te = len(te) * 2 * d * 2
-            _atomic_npz(pz, te=te, y=y[te], final=p.astype(np.float32))
+            atomic_npz(pz, te=te, y=y[te], final=p.astype(np.float32))
             info = {
                 "tag": tag,
                 "encoder": enc,
@@ -409,29 +378,11 @@ def ws_run(fold_ids, include_seed1=True):
                 "final": m,
                 "done": True,
             }
-            _atomic_json(path, info)
+            atomic_json(path, info)
             print(f"ws faug {tag} f{k}: acc={m['acc']:.2f} f1={m['f1']:.2f} ({secs:.1f}s)", flush=True)
 
 
 # ------------------------------------------------------------------ analysis (CPU)
-def _nb_test(d):
-    from scipy import stats
-
-    d = np.asarray(d, dtype=float)
-    k = len(d)
-    se = d.std(ddof=1) * np.sqrt(1.0 / k + 1.0 / (k - 2))  # n_test/n_train = 1/(k-2): one test, one validation, k-2 training folds
-    t = d.mean() / se if se > 0 else 0.0
-    h = stats.t.ppf(0.975, k - 1) * se
-    return {
-        "per_fold": [round(float(x), 3) for x in d],
-        "mean": float(d.mean()),
-        "sd": float(d.std(ddof=1)),
-        "wins": int((d > 0).sum()),
-        "p": float(2 * stats.t.sf(abs(t), k - 1)) if se > 0 else 1.0,
-        "ci95": [float(d.mean() - h), float(d.mean() + h)],
-    }
-
-
 def _per_fold_scores(y, fold, P, n_cls):
     from sklearn.metrics import f1_score
 
@@ -551,9 +502,9 @@ def analysis(rdir):
                 sb = _site_bootstrap(y, group, P_vb[a], P_vb[b], 4)
                 vb_out["comparisons"][f"{a}_vs_{b}"] = {
                     "site_bootstrap": sb,
-                    "fold_level": {"acc": _nb_test(pf[a][0] - pf[b][0]), "f1": _nb_test(pf[a][1] - pf[b][1])},
+                    "fold_level": {"acc": nb_test(pf[a][0] - pf[b][0]), "f1": nb_test(pf[a][1] - pf[b][1])},
                 }
-        _atomic_json(os.path.join(rdir, "vb_site_faug_analysis.json"), vb_out)
+        atomic_json(os.path.join(rdir, "vb_site_faug_analysis.json"), vb_out)
         print("wrote vb_site_faug_analysis.json", list(vb_out["comparisons"]), flush=True)
 
     # --- WorldStrat
@@ -619,9 +570,9 @@ def analysis(rdir):
                 sb = _site_bootstrap(y_ws, grp_ws, P_ws[a], P_ws[b], WS_C)
                 ws_out["comparisons"][f"{a}_vs_{b}"] = {
                     "site_bootstrap": sb,
-                    "fold_level": {"acc": _nb_test(pf[a][0] - pf[b][0]), "f1": _nb_test(pf[a][1] - pf[b][1])},
+                    "fold_level": {"acc": nb_test(pf[a][0] - pf[b][0]), "f1": nb_test(pf[a][1] - pf[b][1])},
                 }
-        _atomic_json(os.path.join(rdir, "ws_par_faug_analysis.json"), ws_out)
+        atomic_json(os.path.join(rdir, "ws_par_faug_analysis.json"), ws_out)
         print("wrote ws_par_faug_analysis.json", list(ws_out["comparisons"]), flush=True)
 
 
@@ -645,7 +596,7 @@ def check():
     # Verify revisit sampling without replacement & Nadeau-Bengio test
     revs = np.stack([np.random.default_rng(1).choice(16, 4, replace=False) for _ in range(20)])
     assert revs.shape == (20, 4) and all(len(set(r)) == 4 for r in revs)
-    nb = _nb_test(np.array([1.2, 0.8, 1.5, 0.4, 1.1]))
+    nb = nb_test(np.array([1.2, 0.8, 1.5, 0.4, 1.1]))
     assert np.isfinite(nb["p"]) and nb["wins"] == 5
     print("s32 check ok")
 

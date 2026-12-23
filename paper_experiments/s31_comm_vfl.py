@@ -37,42 +37,13 @@ import torch.nn.functional as F
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from pe_utils import atomic_json, atomic_npz, nb_test, scaler_step  # noqa: E402
 RES = os.path.join(HERE, "..", "paper_results")
 OUTD = os.environ.get("PE_OUT", "/content/results")
 
 
-def _atomic_json(path, obj):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp{os.getpid()}"
-    with open(tmp, "w") as fh:
-        json.dump(obj, fh, indent=1, default=float)
-    os.replace(tmp, path)
-
-
-def _atomic_npz(path, **arrays):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp{os.getpid()}.npz"
-    np.savez_compressed(tmp, **arrays)
-    os.replace(tmp, path)
-
-
 def _run_id(payload):
     return hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:12]
-
-
-def _scaler_step(sc, opt, sched):
-    if sc.is_enabled():
-        old_scale = sc.get_scale()
-        sc.step(opt)
-        sc.update()
-        skipped = sc.get_scale() < old_scale
-    else:
-        sc.step(opt)
-        sc.update()
-        skipped = False
-    if not skipped:
-        sched.step()
-    return skipped
 
 
 # ------------------------------------------------------------------ compression + byte accounting
@@ -603,7 +574,7 @@ def run_frozen_bench(bench_name, fold_ids):
                     "messages_seq": inf0["messages_seq"],
                 }
                 print(f"[{bench_name}] inner pilot {pk}: val_acc={inf0['val_metrics']['acc']:.2f} val_f1={inf0['val_metrics']['f1']:.2f}", flush=True)
-        _atomic_json(out_json, res)
+        atomic_json(out_json, res)
 
     for name, kw in _frozen_methods_grid():
         mres = res["methods"].setdefault(name, {"folds": {}})
@@ -630,8 +601,8 @@ def run_frozen_bench(bench_name, fold_ids):
             mres["bytes_total_with_sync_mean"] = float(np.mean([mres["folds"][str(f)]["bytes_total_with_sync_per_train_sample"] for f in range(5)]))
             print(f"[{bench_name}] {name:20s} acc={mres['summary']['acc']:.2f} f1={mres['summary']['f1']:.2f} "
                   f"msgs={mres['messages_seq_mean']:.0f} B/samp={mres['bytes_act_per_train_sample_mean']:.0f}", flush=True)
-        _atomic_npz(out_npz, **probs)
-        _atomic_json(out_json, res)
+        atomic_npz(out_npz, **probs)
+        atomic_json(out_json, res)
 
 
 # ------------------------------------------------------------------ Part B: MILK10k LoRA DINOv2-B
@@ -759,7 +730,7 @@ def run_milk_lora_one(
                 sc_p[k].unscale_(opt_p[k])
                 if clip_grad:
                     torch.nn.utils.clip_grad_norm_(party_params[k], clip_grad)
-                skipped_steps += int(_scaler_step(sc_p[k], opt_p[k], sch_p[k]))
+                skipped_steps += int(scaler_step(sc_p[k], opt_p[k], sch_p[k]))
 
             step_idx += 1
             if step_idx % spe == 0 or step_idx == T:
@@ -868,7 +839,7 @@ def lora_milk_pilot(mu_grid=(0.01,)):
             continue
         _, _, info = run_milk_lora_one(0, eval_test=False, **kw)
         res["runs"][name] = info
-        _atomic_json(out_json, res)
+        atomic_json(out_json, res)
         max_drift = max((r["rel_emb_drift"] for r in info["log"]), default=0.0)
         print(
             f"PILOT STABILITY {name}: best_val_loss={info['best_val_loss']:.4f} "
@@ -881,7 +852,7 @@ def lora_milk_pilot(mu_grid=(0.01,)):
         best_k, best_v = min(cands, key=lambda kv: kv[1]["best_val_loss"])
         res["selected_mu"] = float(best_v["mu"])
         res["selected_key"] = best_k
-        _atomic_json(out_json, res)
+        atomic_json(out_json, res)
         print(
             f"PILOT SELECTED MU (val-only): {best_k} mu={res['selected_mu']} "
             f"val_loss={best_v['best_val_loss']:.4f} val_f1={best_v['val_metrics']['f1']:.2f}",
@@ -933,38 +904,20 @@ def lora_milk(fold_ids, mu=None, lr_lora=None, only_variants=None):
             res["folds"][fk] = info
             probs[f"f{f}_p"] = p.astype(np.float32)
             probs[f"f{f}_te"] = te
-            _atomic_npz(out_npz, **probs)
-            _atomic_json(out_json, res)
+            atomic_npz(out_npz, **probs)
+            atomic_json(out_json, res)
         if all(str(f) in res["folds"] for f in range(5)):
             runs = [{k: v / 100.0 for k, v in res["folds"][str(f)]["metrics"].items()} for f in range(5)]
             res["summary"] = summarize(runs)
             res["messages_seq_mean"] = float(np.mean([res["folds"][str(f)]["messages_seq"] for f in range(5)]))
             res["bytes_per_train_sample_mean"] = float(np.mean([res["folds"][str(f)]["bytes_per_train_sample"] for f in range(5)]))
             res["done"] = True
-            _atomic_json(out_json, res)
+            atomic_json(out_json, res)
             print(f"[milk lora] {vname:18s} f1={res['summary']['f1']:.2f}+-{res['summary']['f1_std']:.2f} "
                   f"msgs={res['messages_seq_mean']:.0f} B/samp={res['bytes_per_train_sample_mean']:.0f}", flush=True)
 
 
 # ------------------------------------------------------------------ analysis (CPU)
-def _nb_test(d):
-    from scipy import stats
-
-    d = np.asarray(d, dtype=float)
-    k = len(d)
-    se = d.std(ddof=1) * np.sqrt(1.0 / k + 1.0 / (k - 2))  # n_test/n_train = 1/(k-2): one test, one validation, k-2 training folds
-    t = d.mean() / se if se > 0 else 0.0
-    h = stats.t.ppf(0.975, k - 1) * se
-    return {
-        "per_fold": [round(float(x), 3) for x in d],
-        "mean": float(d.mean()),
-        "sd": float(d.std(ddof=1)),
-        "wins": int((d > 0).sum()),
-        "p": float(2 * stats.t.sf(abs(t), k - 1)) if se > 0 else 1.0,
-        "ci95": [float(d.mean() - h), float(d.mean() + h)],
-    }
-
-
 def analysis(rdir):
     out = {"frozen": {}, "milk_lora": {}}
     # Frozen benchmarks
@@ -995,9 +948,9 @@ def analysis(rdir):
                 "shared_labels": minfo["folds"]["0"]["shared_labels"],
             }
             if ref_vals is not None and mname != "splitnn_q1":
-                entry[f"vs_splitnn_{met_key}"] = _nb_test(vals - ref_vals)
+                entry[f"vs_splitnn_{met_key}"] = nb_test(vals - ref_vals)
             if cent_vals is not None and mname != "central_bottleneck":
-                entry[f"vs_central_{met_key}"] = _nb_test(vals - cent_vals)
+                entry[f"vs_central_{met_key}"] = nb_test(vals - cent_vals)
             rows[mname] = entry
         out["frozen"][b] = rows
 
@@ -1035,14 +988,14 @@ def analysis(rdir):
             "comp_down": d["folds"]["0"]["comp_down"],
         }
         if sp31_f1 is not None and vname != "splitnn_q1":
-            entry["vs_splitnn_q1_f1"] = _nb_test(f1s - sp31_f1)
+            entry["vs_splitnn_q1_f1"] = nb_test(f1s - sp31_f1)
         if sp27_f1 is not None:
-            entry["vs_s27_split_lora_f1"] = _nb_test(f1s - sp27_f1)
+            entry["vs_s27_split_lora_f1"] = nb_test(f1s - sp27_f1)
         if up_f1 is not None:
-            entry["vs_one_upload_f1"] = _nb_test(f1s - up_f1)
+            entry["vs_one_upload_f1"] = nb_test(f1s - up_f1)
         out["milk_lora"][vname] = entry
 
-    _atomic_json(os.path.join(rdir, "comm_vfl_analysis.json"), out)
+    atomic_json(os.path.join(rdir, "comm_vfl_analysis.json"), out)
     print("wrote comm_vfl_analysis.json", {k: list(v) for k, v in out.items()}, flush=True)
 
 

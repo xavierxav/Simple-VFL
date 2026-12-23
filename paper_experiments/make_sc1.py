@@ -21,6 +21,8 @@ import math
 import os
 import re
 
+from pe_utils import nb_test
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = os.environ.get("PE_RES", os.path.join(ROOT, "paper_results"))
 GEN = os.path.join(ROOT, "paper", "src", "gen")
@@ -101,25 +103,6 @@ def fmt_bytes_auto(nbytes: float) -> str:
         kib = nbytes / 1024.0
         return f"{kib:.1f}\\,KiB" if kib < 100 else f"{kib:.0f}\\,KiB"
     return f"{nbytes:.0f}\\,B"
-
-
-def _nb_test(diffs) -> dict:
-    """Corrected resampled t-test (Nadeau & Bengio, 2003), as s33_milk_unsup_adapt._nb_test (which needs torch)."""
-    import numpy as np
-    from scipy import stats
-
-    d = np.asarray(diffs, dtype=float)
-    k = len(d)
-    se = d.std(ddof=1) * np.sqrt(1.0 / k + 1.0 / (k - 2))  # one test, one validation, k-2 training folds
-    h = stats.t.ppf(0.975, k - 1) * se
-    return {
-        "per_fold": [round(float(x), 3) for x in d],
-        "mean": float(d.mean()),
-        "sd": float(d.std(ddof=1)),
-        "wins": int((d > 0).sum()),
-        "p": float(2 * stats.t.sf(abs(d.mean() / se), k - 1)) if se > 0 else 1.0,
-        "ci95": [float(d.mean() - h), float(d.mean() + h)],
-    }
 
 
 def macro(lines: list[str], name: str, val: str):
@@ -331,7 +314,7 @@ def main():
     lora_ref_auc = sum(lora_aucs) / 5.0
     # Compute paired NB p-value of Stage 27 LoRA vs frozen 8-view late directly from fold arrays
     fz_f1s = [a - b for a, b in zip(ind_p8["f1s"], c_p8["vs_frozen_8v_late"]["per_fold"])]
-    lo_vs_fz = _nb_test([a - b for a, b in zip(lora_f1s, fz_f1s)])
+    lo_vs_fz = nb_test([a - b for a, b in zip(lora_f1s, fz_f1s)])
 
     gap_frz_to_lora = c_p8["vs_frozen_8v_late"]["mean"] - c_p8["vs_lora_split"]["mean"]
     rec_pct = 100.0 * c_p8["vs_frozen_8v_late"]["mean"] / gap_frz_to_lora
@@ -348,7 +331,7 @@ def main():
     macro(macros, "scSslPlainVsLoraWins", str(c_p8["vs_lora_split"]["wins"]))
     # second photograph after local SimCLR: dermoscopic party alone vs both parties (8-view, late), no gradient exchange
     ind_pd = mu["inductive"]["simclr_plain"]["derm|8view"]
-    sec = _nb_test([a - b for a, b in zip(ind_p8["f1s"], ind_pd["f1s"])])
+    sec = nb_test([a - b for a, b in zip(ind_p8["f1s"], ind_pd["f1s"])])
     macro(macros, "scSslPlainDermFOne", fmt_plain(ind_pd["f1"]))
     macro(macros, "scSslPlainSecond", fmt_plain(sec["mean"], signed=True))
     macro(macros, "scSslPlainSecondCi", fmt_ci_math(*sec["ci95"]))
@@ -375,7 +358,7 @@ def main():
         ("ws", "upload_clip_l14_vs_split_vb", "f1"), ("ws", "upload_clip_l14_vs_split_vb", "acc"),
         ("ws", "logits_clip_l14_vs_upload_clip_l14", "f1"), ("ws", "lora_l14_vs_upload_clip_l14", "f1"))]
     msp, mrg_g = load("milk_split.json"), mr["dinov2_g"]["late fusion (fixed 0.5)|views mean"]
-    fam.append(_nb_test([a - b for a, b in zip(msp["dinov2_b_lora"]["f1s"], mrg_g["f1s"])])["p"])  # LoRA - best frozen
+    fam.append(nb_test([a - b for a, b in zip(msp["dinov2_b_lora"]["f1s"], mrg_g["f1s"])])["p"])  # LoRA - best frozen
     fam += [r["p"] for _, r in milk_rows]
     order = sorted(range(len(fam)), key=lambda i: fam[i])
     surv = []
@@ -463,7 +446,7 @@ def main():
         sp = flk[b]["scores_per_fold"]
         return sum(sp[a][met]) / 5.0, sum(sp[bb][met]) / 5.0, flk[b][comp][met]
     def _milk(a, b):
-        return a.mean(), b.mean(), _nb_test(a - b)
+        return a.mean(), b.mean(), nb_test(a - b)
     def _grp(t):
         return f"\\multicolumn{{7}}{{@{{}}l}}{{\\emph{{{t}}}}}\\\\"
     up_l, up_b = "FedOnce-FM, CLIP-L", "FedOnce-FM, DINOv2-B"
@@ -483,7 +466,7 @@ def main():
     ]
     write_text("tab_keyresults.tex", "\n".join(kr))
     # second photograph after local SimCLR (seed mean), and LoRA with both parties (two-run mean) for tab:secondview
-    sec_k = _nb_test(plain8 - plain_derm)
+    sec_k = nb_test(plain8 - plain_derm)
     macro(macros, "krPlainSecond", fmt_plain(sec_k["mean"], 1, signed=True))
     macro(macros, "krPlainSecondLo", fmt_plain(sec_k["ci95"][0], 1))
     macro(macros, "krPlainSecondHi", fmt_plain(sec_k["ci95"][1], 1))

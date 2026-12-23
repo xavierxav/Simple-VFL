@@ -37,6 +37,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from pe_utils import amp  # noqa: E402
 
 L14 = "openai/clip-vit-large-patch14"
 RANK, ALPHA = 16, 16
@@ -127,16 +128,6 @@ def embed(model, k, x, R, chunk):
     per = max(1, chunk // R)
     out = [f32(model.bottoms(x[i * R : (i + per) * R], k)).view(-1, R, model.bottoms.dim).mean(1) for i in range(0, n, per)]
     return torch.cat(out)
-
-
-def amp():
-    import torch
-
-    if not torch.cuda.is_available():
-        return torch.autocast("cpu", enabled=False)
-    from pe_split import amp as _amp
-
-    return _amp()
 
 
 def step(model, xs, Rs, yb, w, opt, sched, sc):

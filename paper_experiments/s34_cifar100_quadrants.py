@@ -30,6 +30,7 @@ import torch.nn.functional as F
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from pe_utils import amp, atomic_json, atomic_npy, atomic_npz, scaler_step  # noqa: E402
 RES = os.path.join(HERE, "..", "paper_results")
 ROOT = os.environ.get("PE_CLASSIC", "/content/classic")
 OUTD = os.environ.get("PE_OUT", "/content/results")
@@ -41,28 +42,6 @@ CHUNK = int(os.environ.get("PE_CHUNK", "64"))
 CHUNK_NG = int(os.environ.get("PE_CHUNK_NG", "128"))
 ENCODERS = ("clip_b16", "dinov2_b")
 NCLS = 100
-
-
-def _atomic_json(path, obj):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp{os.getpid()}"
-    with open(tmp, "w") as fh:
-        json.dump(obj, fh, indent=1, default=float)
-    os.replace(tmp, path)
-
-
-def _atomic_npy(path, arr):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp{os.getpid()}.npy"
-    np.save(tmp, arr)
-    os.replace(tmp, path)
-
-
-def _atomic_npz(path, **arrays):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp{os.getpid()}.npz"
-    np.savez_compressed(tmp, **arrays)
-    os.replace(tmp, path)
 
 
 def _load_probs(path, expected_y_te):
@@ -88,21 +67,6 @@ def _lr_tag(lr):
     return f"{float(lr):g}"
 
 
-def _scaler_step(sc, opt, sched):
-    if sc.is_enabled():
-        old_scale = sc.get_scale()
-        sc.step(opt)
-        sc.update()
-        skipped = sc.get_scale() < old_scale
-    else:
-        sc.step(opt)
-        sc.update()
-        skipped = False
-    if not skipped:
-        sched.step()
-    return skipped
-
-
 def _merge_seed_summary(cell_dict, new_runs_by_seed, extra_meta=None):
     from pe_common import summarize
 
@@ -116,14 +80,6 @@ def _merge_seed_summary(cell_dict, new_runs_by_seed, extra_meta=None):
     if extra_meta:
         cell_dict.update(extra_meta)
     return cell_dict
-
-
-def _amp():
-    if not torch.cuda.is_available():
-        return torch.autocast("cpu", enabled=False)
-    from pe_split import amp
-
-    return amp()
 
 
 def _scaler():
@@ -274,16 +230,16 @@ def _embed(model, k, x, chunk):
 def _step(model, xs, yb, opt, sched, sc):
     if os.environ.get("PE_NO_RECOMPUTE") == "1":
         opt.zero_grad(set_to_none=True)
-        with _amp():
+        with amp():
             z = torch.cat([_f32(model.bottoms(x, k)) for k, x in enumerate(xs)], 1)
             loss = F.cross_entropy(_f32(model.top(z)), yb)
         sc.scale(loss).backward()
-        skipped = _scaler_step(sc, opt, sched)
+        skipped = scaler_step(sc, opt, sched)
         return float(loss.item()), skipped
-    with torch.no_grad(), _amp():
+    with torch.no_grad(), amp():
         z = torch.cat([_embed(model, k, x, CHUNK_NG) for k, x in enumerate(xs)], 1)
     z.requires_grad_(True)
-    with _amp():
+    with amp():
         loss = F.cross_entropy(_f32(model.top(z)), yb)
     opt.zero_grad(set_to_none=True)
     sc.scale(loss).backward()
@@ -291,10 +247,10 @@ def _step(model, xs, yb, opt, sched, sc):
     B = len(yb)
     for k, x in enumerate(xs):
         for i in range(0, B, CHUNK):
-            with _amp():
+            with amp():
                 e = _embed(model, k, x[i : i + CHUNK], CHUNK)
             e.backward(gz[k][i : i + CHUNK])
-    skipped = _scaler_step(sc, opt, sched)
+    skipped = scaler_step(sc, opt, sched)
     return float(loss.item()), skipped
 
 
@@ -305,7 +261,7 @@ def _predict_lora(model, parties, idx, size=(224, 224), bs=None):
     was = model.training
     model.eval()
     outs = []
-    with _amp():
+    with amp():
         for i in range(0, len(idx), bs):
             xs = _batch_quad(parties, idx[i : i + bs], size=size)
             z = torch.cat([_embed(model, k, x, CHUNK_NG) for k, x in enumerate(xs)], 1)
@@ -337,7 +293,7 @@ def run_oneupload(encoders, seeds=(0, 1, 2)):
                 t0 = time.time()
                 a = extract(fn, quads[p], 224, bs=256)
                 assert np.isfinite(a.astype(np.float32)).all(), (enc, p)
-                _atomic_npy(_feat_path(enc, p), a)
+                atomic_npy(_feat_path(enc, p), a)
                 print(f"extract {enc} {p} {a.shape} ({time.time() - t0:.1f}s)", flush=True)
             del fn
             torch.cuda.empty_cache() if DEV.type == "cuda" else None
@@ -388,8 +344,8 @@ def run_oneupload(encoders, seeds=(0, 1, 2)):
                     },
                 )
                 print(f"{enc:10s} {cname:20s} {fmt(cell)}", flush=True)
-                _atomic_npz(out_npz, y_te=y[te], **preds)
-                _atomic_json(out_json, res)
+                atomic_npz(out_npz, y_te=y[te], **preds)
+                atomic_json(out_json, res)
 
 
 # ------------------------------------------------------------------ Stage 2: Extract E=10 augmented train views + frozen split
@@ -415,7 +371,7 @@ def extract_aug(encoders):
                 for i in range(0, ntr, 256):
                     b = np.arange(i, min(ntr, i + 256))
                     x = _aug_quad(_batch_quad([P], b, (224, 224))[0], g)
-                    with torch.no_grad(), _amp():
+                    with torch.no_grad(), amp():
                         z = fn(x).float()
                     z_np = z.cpu().numpy().astype(np.float16)
                     assert np.isfinite(z_np).all(), (enc, ep, qn, i)
@@ -513,8 +469,8 @@ def run_frozen_split(encoders, seeds=(0, 1, 2)):
                     },
                 )
                 cell["secs_per_seed"] = [secs_by_seed.get(str(s), 0.0) for s in cell["seeds"]]
-                _atomic_npz(out_npz, y_te=y[te], **preds)
-                _atomic_json(out_json, res)
+                atomic_npz(out_npz, y_te=y[te], **preds)
+                atomic_json(out_json, res)
 
 
 # ------------------------------------------------------------------ Stage 3: LoRA split learning (pilot & full)
@@ -621,9 +577,9 @@ def run_pilot(encoders, lrs=(1e-4, 5e-4)):
                 res["runs"][rkey] = info
                 scache[rkey] = info
                 sprobs[rkey] = p.astype(np.float32)
-                _atomic_npz(cache_npz, y_te=y[te], **sprobs)
-                _atomic_json(cache_json, scache)
-                _atomic_json(out_json, res)
+                atomic_npz(cache_npz, y_te=y[te], **sprobs)
+                atomic_json(cache_json, scache)
+                atomic_json(out_json, res)
     # Pick best lr_lora per encoder strictly on 4q validation loss, merging across partial invocations
     sel = {}
     for enc in encoders:
@@ -638,7 +594,7 @@ def run_pilot(encoders, lrs=(1e-4, 5e-4)):
                 "peak_mem_gb": cands[best_k]["peak_mem_gb"],
             }
     res.setdefault("selected", {}).update(sel)
-    _atomic_json(out_json, res)
+    atomic_json(out_json, res)
     print("CIFAR100 PILOT SELECTED (val-only):", res["selected"], flush=True)
 
 
@@ -687,14 +643,14 @@ def run_lora_full(encoders, seeds=(0, 1, 2), lr_map=None, configs=("1q", "4q")):
                     m = metrics_from_proba(y[te], p)
                     info["metrics"] = {k: float(v) * 100 for k, v in m.items()}
                     scache[rkey] = info
-                    _atomic_json(cache_json, scache)
+                    atomic_json(cache_json, scache)
                 else:
                     tr, va = split_val(ntr, s, 0.1, y[:ntr])
                     m, p, info = _run_lora_one(enc, parties, y, tr, va, te, lr_lora=lr_l, seed=s, epochs=EPOCHS, score_test=True)
                     scache[rkey] = info
                     sprobs[rkey] = p.astype(np.float32)
-                    _atomic_npz(cache_npz, y_te=y[te], **sprobs)
-                    _atomic_json(cache_json, scache)
+                    atomic_npz(cache_npz, y_te=y[te], **sprobs)
+                    atomic_json(cache_json, scache)
                 new_runs[s] = m
                 secs_by_seed[str(s)] = info["secs"]
                 meta_info = info
@@ -715,8 +671,8 @@ def run_lora_full(encoders, seeds=(0, 1, 2), lr_map=None, configs=("1q", "4q")):
                 )
                 cell["secs_per_seed"] = [secs_by_seed.get(str(s), 0.0) for s in cell["seeds"]]
                 print(f"{enc:10s} {cname:18s} {fmt(cell)}", flush=True)
-                _atomic_npz(out_npz, y_te=y[te], **preds)
-                _atomic_json(out_json, res)
+                atomic_npz(out_npz, y_te=y[te], **preds)
+                atomic_json(out_json, res)
 
 
 # ------------------------------------------------------------------ analysis (CPU)
@@ -764,7 +720,7 @@ def analysis(rdir):
                         eout["contrasts"]["recipe_shift_1q"] = stat(f1_u - u1)
                         eout["contrasts"]["recipe_shift_4q"] = stat(f4_u - u4)
         out["encoders"][enc] = eout
-    _atomic_json(os.path.join(rdir, "cifar100_comp_analysis.json"), out)
+    atomic_json(os.path.join(rdir, "cifar100_comp_analysis.json"), out)
     print("wrote cifar100_comp_analysis.json", {e: list(v["contrasts"]) for e, v in out["encoders"].items()}, flush=True)
 
 
@@ -852,7 +808,7 @@ def check():
         rng100 = np.random.default_rng(3)
         p_rand = rng100.dirichlet(np.ones(100), size=200)
         p_rand[0] = np.full(100, 0.01)  # exact uniform 0.01 row whose fp16 cast drifts sum to 1.0002136
-        _atomic_npz(pz, y_te=y_100, p32=p_rand.astype(np.float32), p16=p_rand.astype(np.float16))
+        atomic_npz(pz, y_te=y_100, p32=p_rand.astype(np.float32), p16=p_rand.astype(np.float16))
         loaded = _load_probs(pz, y_100)
         assert "y_te" not in loaded
         m32 = metrics_from_proba(y_100, _renorm_proba(loaded["p32"]))
@@ -866,7 +822,7 @@ def check():
         _merge_seed_summary(c_l1, {0: {"acc": 0.45}, 2: {"acc": 0.49}})  # deliberately omits seed 1
         _merge_seed_summary(c_l4, {0: {"acc": 0.70}, 1: {"acc": 0.99}, 2: {"acc": 0.78}})
         comp = {"encoders": {"clip_b16": {"frozen_split|1q": c_f1, "frozen_split|4q": c_f4, "lora_split|1q": c_l1, "lora_split|4q": c_l4}}}
-        _atomic_json(os.path.join(td, "cifar100_comp.json"), comp)
+        atomic_json(os.path.join(td, "cifar100_comp.json"), comp)
         analysis(td)
         an = json.load(open(os.path.join(td, "cifar100_comp_analysis.json")))
         ct = an["encoders"]["clip_b16"]["contrasts"]

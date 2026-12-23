@@ -43,40 +43,11 @@ import torch.nn.functional as F
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from pe_utils import amp, atomic_json, atomic_npy, atomic_npz, nb_test, scaler_step  # noqa: E402
 RES = os.path.join(HERE, "..", "paper_results")
 OUTD = os.environ.get("PE_OUT", "/content/results")
 REP = int(os.environ.get("PE_SSL_REP", "0"))
 RSUF = f"_rep{REP}" if REP else ""
-
-
-def _atomic_json(path, obj):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp{os.getpid()}"
-    with open(tmp, "w") as fh:
-        json.dump(obj, fh, indent=1, default=float)
-    os.replace(tmp, path)
-
-
-def _atomic_npy(path, arr):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp{os.getpid()}.npy"
-    np.save(tmp, arr)
-    os.replace(tmp, path)
-
-
-def _atomic_npz(path, **arrays):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp{os.getpid()}.npz"
-    np.savez_compressed(tmp, **arrays)
-    os.replace(tmp, path)
-
-
-def _amp():
-    if not torch.cuda.is_available():
-        return torch.autocast("cpu", enabled=False)
-    from pe_split import amp
-
-    return amp()
 
 
 def _scaler():
@@ -85,21 +56,6 @@ def _scaler():
     from pe_split import scaler
 
     return scaler()
-
-
-def _scaler_step(sc, opt, sched):
-    if sc.is_enabled():
-        old_scale = sc.get_scale()
-        sc.step(opt)
-        sc.update()
-        skipped = sc.get_scale() < old_scale
-    else:
-        sc.step(opt)
-        sc.update()
-        skipped = False
-    if not skipped:
-        sched.step()
-    return skipped
 
 
 def _adapt_hash(method, idx, anchor_lam, epochs, bs, lr_lora, lr_proj, wd):
@@ -271,7 +227,7 @@ def adapt_party_ssl(
             x_raw = torch.from_numpy(np.ascontiguousarray(imgs_uint8[b_idx])).to(DEV, non_blocking=True).float() / 255.0
             x1 = _derm_augment(x_raw, g)
             x2 = _derm_augment(x_raw, g)
-            with _amp():
+            with amp():
                 h1 = backbone(pixel_values=_norm_imgnet(x1)).pooler_output
                 h2 = backbone(pixel_values=_norm_imgnet(x2)).pooler_output
                 z1 = proj(h1.float())
@@ -279,7 +235,7 @@ def adapt_party_ssl(
             l_con = _nt_xent(z1.float(), z2.float(), tau=0.2)
             l_anc_val = 0.0
             if anchor_lam > 0.0:
-                with torch.no_grad(), backbone.disable_adapter(), _amp():
+                with torch.no_grad(), backbone.disable_adapter(), amp():
                     h0 = backbone(pixel_values=_norm_imgnet(x1)).pooler_output
                 l_anc = (1.0 - F.cosine_similarity(h1.float(), h0.float(), dim=-1)).mean()
                 loss = l_con + anchor_lam * l_anc
@@ -290,7 +246,7 @@ def adapt_party_ssl(
             sc.scale(loss).backward()
             sc.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(lora_params + list(proj.parameters()), 1.0)
-            skipped_steps += int(_scaler_step(sc, opt, sched))
+            skipped_steps += int(scaler_step(sc, opt, sched))
             tot_con += float(l_con.item()) * len(b_idx)
             tot_anc += l_anc_val * len(b_idx)
             n_samp += len(b_idx)
@@ -312,7 +268,7 @@ def adapt_party_ssl(
         for i in range(0, len(sub), 256):
             xb = torch.from_numpy(np.ascontiguousarray(imgs_uint8[sub[i : i + 256]])).to(DEV).float() / 255.0
             nx = _norm_imgnet(xb)
-            with _amp():
+            with amp():
                 h_adapt.append(backbone(pixel_values=nx).pooler_output.float())
                 with backbone.disable_adapter():
                     h_base.append(backbone(pixel_values=nx).pooler_output.float())
@@ -353,7 +309,7 @@ def extract_1v_and_d8(backbone, imgs_uint8, bs=256):
             xv = xb.flip(-1) if fl else xb
             if r:
                 xv = torch.rot90(xv, r, dims=(-2, -1))
-            with _amp():
+            with amp():
                 feat_h = backbone(pixel_values=_norm_imgnet(xv)).pooler_output.half()
             if v_i == 0:
                 f1[i : i + len(xb)] = feat_h.cpu().numpy()
@@ -409,10 +365,10 @@ def run_adapt(regime, methods, fold_ids, parties=("clin", "derm")):
                 bb, dg = adapt_party_ssl(imgs[party], idx, seed=seed, **rcp)
                 dg["adapt_hash"] = ahash
                 f1, fd8 = extract_1v_and_d8(bb, imgs[party])
-                _atomic_npy(p1, f1)
-                _atomic_npy(p8, fd8)
+                atomic_npy(p1, f1)
+                atomic_npy(p8, fd8)
                 diags[key] = dg
-                _atomic_json(diag_path, diags)
+                atomic_json(diag_path, diags)
                 print(
                     f"[{regime}] {key:28s} cos_h0={dg['mean_cos_h_h0']:.3f} "
                     f"inter_std={dg['inter_img_cos_std']:.3f} mem={dg['peak_mem_gb']:.2f}G ({dg['secs']:.1f}s)",
@@ -525,8 +481,8 @@ def eval_heads(regime="inductive", methods=None, fold_ids=(0, 1, 2, 3, 4)):
                 probs[f"{method}|{lname}"] = oof
                 print(f"[{regime}] {method:16s} {lname:22s} f1={mres[lname]['f1']:.2f} acc={mres[lname]['acc']:.2f}", flush=True)
 
-    _atomic_npz(out_npz, **probs)
-    _atomic_json(out_json, res)
+    atomic_npz(out_npz, **probs)
+    atomic_json(out_json, res)
 
 
 def fixed_weight_from_probs(npz_path, out_name):
@@ -545,7 +501,7 @@ def fixed_weight_from_probs(npz_path, out_name):
                 continue
             runs = [metrics_from_proba(y[Fo[f][2]], _late_probs(pr[kc][Fo[f][2]], pr[kd][Fo[f][2]], 0.5)) for f in range(5)]
             res["methods"].setdefault(method, {})[f"clin+derm|{vsuf}|late_fixed0.5"] = summarize(runs)
-    _atomic_json(os.path.join(OUTD, out_name), res)
+    atomic_json(os.path.join(OUTD, out_name), res)
     print(json.dumps({m: {k: round(v["f1"], 2) for k, v in d.items()} for m, d in res["methods"].items()}), flush=True)
 
 
@@ -597,7 +553,7 @@ def pilot():
     val_heads = eval_val_pilot(["simclr_anchored", "simclr_plain"], fold=0)
     diags = json.load(open(os.path.join(OUTD, "milk_unsup_inductive_adapt_logs.json")))
     p_out = {"fold0_val_heads": val_heads, "fold0_adapt": {k: v for k, v in diags.items() if k != "_milk_groups" and "|f0|" in k}}
-    _atomic_json(os.path.join(OUTD, "milk_unsup_pilot.json"), p_out)
+    atomic_json(os.path.join(OUTD, "milk_unsup_pilot.json"), p_out)
     print("PILOT DONE (val-only):", json.dumps(p_out, indent=1)[:1400], flush=True)
 
 
@@ -617,24 +573,6 @@ def memcheck():
 
 
 # ------------------------------------------------------------------ analysis (CPU)
-def _nb_test(d):
-    from scipy import stats
-
-    d = np.asarray(d, dtype=float)
-    k = len(d)
-    se = d.std(ddof=1) * np.sqrt(1.0 / k + 1.0 / (k - 2))  # n_test/n_train = 1/(k-2): one test, one validation, k-2 training folds
-    t = d.mean() / se if se > 0 else 0.0
-    h = stats.t.ppf(0.975, k - 1) * se
-    return {
-        "per_fold": [round(float(x), 3) for x in d],
-        "mean": float(d.mean()),
-        "sd": float(d.std(ddof=1)),
-        "wins": int((d > 0).sum()),
-        "p": float(2 * stats.t.sf(abs(t), k - 1)) if se > 0 else 1.0,
-        "ci95": [float(d.mean() - h), float(d.mean() + h)],
-    }
-
-
 def analysis(rdir):
     mr = json.load(open(os.path.join(rdir, "milk_reg.json"))) if os.path.exists(os.path.join(rdir, "milk_reg.json")) else {}
     sp = json.load(open(os.path.join(rdir, "milk_rounds_split.json"))) if os.path.exists(os.path.join(rdir, "milk_rounds_split.json")) else {}
@@ -657,13 +595,13 @@ def analysis(rdir):
                 f1s = np.array(heads[hname]["f1s"])
                 comp = {}
                 if fz_8v_late is not None:
-                    comp["vs_frozen_8v_late"] = _nb_test(f1s - fz_8v_late)
+                    comp["vs_frozen_8v_late"] = nb_test(f1s - fz_8v_late)
                 if fz_8v_cat is not None and hname.endswith("|cat"):
-                    comp["vs_frozen_8v_cat"] = _nb_test(f1s - fz_8v_cat)
+                    comp["vs_frozen_8v_cat"] = nb_test(f1s - fz_8v_cat)
                 if lora_f1 is not None:
-                    comp["vs_lora_split"] = _nb_test(f1s - lora_f1)
+                    comp["vs_lora_split"] = nb_test(f1s - lora_f1)
                 out["comparisons"][f"{regime}|{mname}|{hname}"] = comp
-    _atomic_json(os.path.join(rdir, "milk_unsup_analysis.json"), out)
+    atomic_json(os.path.join(rdir, "milk_unsup_analysis.json"), out)
     print("wrote milk_unsup_analysis.json", list(out["comparisons"]), flush=True)
 
 

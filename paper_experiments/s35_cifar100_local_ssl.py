@@ -46,6 +46,7 @@ import torch.nn.functional as F
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from pe_utils import amp, atomic_json, atomic_npy, atomic_npz, scaler_step  # noqa: E402
 RES = os.path.join(HERE, "..", "paper_results")
 OUTD = os.environ.get("PE_OUT", "/content/results")
 ENC = "clip_b16"
@@ -149,7 +150,7 @@ def simclr_view(x, g, size=224):
 
 def adapt_party(imgs_uint8, idx, seed, recipe, config=None, size=224, max_steps=None, grad_ckpt=True):
     from pe_common import DEV, seed_all
-    from s33_milk_unsup_adapt import _amp, _nt_xent, _scaler, _scaler_step
+    from s33_milk_unsup_adapt import _nt_xent, _scaler
 
     seed_all(seed)
     if DEV.type == "cuda":
@@ -175,7 +176,7 @@ def adapt_party(imgs_uint8, idx, seed, recipe, config=None, size=224, max_steps=
         for i in range(0, spe * bs, bs):
             x = torch.from_numpy(np.ascontiguousarray(imgs_uint8[perm[i : i + bs]])).to(DEV).float() / 255.0
             x1, x2 = simclr_view(x, g, size), simclr_view(x, g, size)
-            with _amp():
+            with amp():
                 h = bb(pixel_values=_norm(torch.cat([x1, x2], 0))).pooler_output
                 z = proj(h.float())
             loss = _nt_xent(z[: len(x)].float(), z[len(x) :].float(), tau=recipe["tau"])
@@ -185,7 +186,7 @@ def adapt_party(imgs_uint8, idx, seed, recipe, config=None, size=224, max_steps=
             sc.scale(loss).backward()
             sc.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(lora + list(proj.parameters()), 1.0)
-            skipped += int(_scaler_step(sc, opt, sched))
+            skipped += int(scaler_step(sc, opt, sched))
             tot, n, steps = tot + float(loss.item()) * len(x), n + len(x), steps + 1
             if steps % 100 == 0:
                 print(f"  step {steps}/{total} loss {tot / n:.4f} ({time.time() - t0:.0f}s)", flush=True)
@@ -201,14 +202,13 @@ def adapt_party(imgs_uint8, idx, seed, recipe, config=None, size=224, max_steps=
 @torch.no_grad()
 def extract_clean(bb, imgs_uint8, size=224, bs=256):
     from pe_common import DEV
-    from s33_milk_unsup_adapt import _amp
 
     bb.eval()
     out = []
     for i in range(0, len(imgs_uint8), bs):
         x = torch.from_numpy(np.ascontiguousarray(imgs_uint8[i : i + bs])).to(DEV).float() / 255.0
         x = F.interpolate(x, size=(size, size), mode="bilinear", antialias=True, align_corners=False)
-        with _amp():
+        with amp():
             out.append(bb(pixel_values=_norm(x)).pooler_output.float().cpu())
     a = torch.cat(out).numpy().astype(np.float16)
     assert np.isfinite(a.astype(np.float32)).all()
@@ -217,7 +217,7 @@ def extract_clean(bb, imgs_uint8, size=224, bs=256):
 
 def run_adapt(parties, epochs):
     from pe_common import DEV
-    from s34_cifar100_quadrants import _atomic_json, _atomic_npy, load_quadrants
+    from s34_cifar100_quadrants import load_quadrants
 
     recipe = dict(RECIPE, epochs=epochs)
     quads, y, ntr = load_quadrants()
@@ -235,7 +235,7 @@ def run_adapt(parties, epochs):
         assert moved > 0, "LoRA B did not move"
         dg["lora_B_abs_sum"] = moved
         a = extract_clean(bb, quads[p])
-        _atomic_npy(fp, a)
+        atomic_npy(fp, a)
         import peft
         import transformers
 
@@ -243,7 +243,7 @@ def run_adapt(parties, epochs):
                   transformers=transformers.__version__, peft=peft.__version__)
         diags = json.load(open(diag_path)) if os.path.exists(diag_path) else {}
         diags[p] = dg
-        _atomic_json(diag_path, diags)
+        atomic_json(diag_path, diags)
         print(f"[adapt] {p} done {dg['secs']:.0f}s mem={dg['peak_mem_gb']:.1f}G -> {fp}", flush=True)
         del bb
         torch.cuda.empty_cache() if DEV.type == "cuda" else None
@@ -251,7 +251,7 @@ def run_adapt(parties, epochs):
 
 def run_heads(seeds, epochs):
     from pe_common import DEV, evaluate_all, fmt, predict_proba, split_val, train_head
-    from s34_cifar100_quadrants import NCLS, _atomic_json, _atomic_npz, _merge_seed_summary, load_quadrants
+    from s34_cifar100_quadrants import NCLS, _merge_seed_summary, load_quadrants
 
     recipe = dict(RECIPE, epochs=epochs)
     _, y, ntr = load_quadrants()
@@ -277,8 +277,8 @@ def run_heads(seeds, epochs):
         res["cells"][cname] = cell
         print(f"{ENC:10s} {cname:10s} {fmt(cell)}", flush=True)
     out = os.path.join(OUTD, "cifar100_ssl.json")
-    _atomic_json(out, res)
-    _atomic_npz(out.replace(".json", "_preds.npz"), y_te=y[te], **preds)
+    atomic_json(out, res)
+    atomic_npz(out.replace(".json", "_preds.npz"), y_te=y[te], **preds)
 
 
 def analysis(rdir):
@@ -326,7 +326,7 @@ def check():
 
 def smoke(steps=30):
     """Real CLIP-B/16, gradient checkpointing and AMP on party q3 for a few steps: memory, speed, LoRA updates."""
-    from s34_cifar100_quadrants import _atomic_json, load_quadrants
+    from s34_cifar100_quadrants import load_quadrants
 
     quads, _, ntr = load_quadrants()
     bb, dg = adapt_party(quads["q3"], np.arange(ntr), seed=0, recipe=RECIPE, max_steps=steps)
@@ -334,7 +334,7 @@ def smoke(steps=30):
     dg["secs_per_step"] = dg["secs"] / max(1, dg["steps"])
     dg["est_hours_per_party"] = dg["secs_per_step"] * RECIPE["epochs"] * (ntr // RECIPE["bs"]) / 3600
     assert dg["steps"] == steps and dg["lora_B_abs_sum"] > 0, dg
-    _atomic_json(os.path.join(OUTD, "cifar100_ssl_smoke.json"), dg)
+    atomic_json(os.path.join(OUTD, "cifar100_ssl_smoke.json"), dg)
     print("smoke OK", json.dumps(dg), flush=True)
 
 
