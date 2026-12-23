@@ -13,7 +13,7 @@ import json
 import os
 
 import numpy as np
-from scipy import stats
+from pe_utils import nb_test
 from sklearn.metrics import f1_score
 
 R = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "paper_results")
@@ -33,59 +33,48 @@ def per_fold(y, fold, P):
 
 
 def nb(d):
-    k = len(d)
-    se = d.std(ddof=1) * np.sqrt(1 / k + 1 / (k - 2))  # n_test/n_train = 1/(k-2): one test, one validation, k-2 training folds
-    t = d.mean() / se
-    h = stats.t.ppf(0.975, k - 1) * se
-    return {"per_fold": [round(float(x), 2) for x in d], "mean": float(d.mean()), "sd": float(d.std(ddof=1)), "wins": int((d > 0).sum()),
-            "p": float(2 * stats.t.sf(abs(t), k - 1)), "ci95": [float(d.mean() - h), float(d.mean() + h)]}
+    """pe_utils.nb_test, with the per-fold differences to two decimals as stored."""
+    return {**nb_test(d), "per_fold": [round(float(x), 2) for x in d]}
 
 
-def vb():
-    z = np.load(f"{R}/vb_site_frozen_probs.npz")
-    y, fold = z["y"], z["fold"]
-
-    def oof(tag, key):
-        P = np.zeros((len(y), 4), np.float32)
-        for k in range(5):
-            q = np.load(f"{R}/vb_site_{tag}_f{k}_probs.npz")
-            P[q["te"]] = q[key]
-        return P
-
-    m = {"upload_clip_l14": z["clip_l14_full"].astype(np.float32), "upload_64B": z["dinov2_g_pca16_2bit"].astype(np.float32),
-         "splitnn": oof("splitnn", "ep50"), "lora_l14": oof("lora_l14", "p")}
+def out_of_fold(shape, name, key):
+    """Probabilities of every test fold, from the five files name_f{k}_probs.npz."""
+    P = np.zeros(shape, np.float32)
     for k in range(5):
-        if not os.path.exists(f"{R}/vb_site_lora_l14_lr1e-4_e5_f{k}_probs.npz"):
-            break
-    else:
-        m["lora_l14_lr1e-4"] = oof("lora_l14_lr1e-4_e5", "p")
-    s = {n: per_fold(y, fold, P) for n, P in m.items()}
-    pairs = [("upload_clip_l14", "splitnn"), ("upload_64B", "splitnn"), ("lora_l14", "upload_clip_l14"), ("lora_l14", "splitnn")]
-    if "lora_l14_lr1e-4" in m:
-        pairs += [("lora_l14_lr1e-4", "upload_clip_l14"), ("lora_l14_lr1e-4", "lora_l14")]
+        q = np.load(f"{R}/{name}_f{k}_probs.npz")
+        P[q["te"]] = q[key]
+    return P
+
+
+def compare(y, fold, methods, pairs):
+    """Per-fold scores of every method {name: probabilities} and the tests of the pairs (a, b)."""
+    s = {n: per_fold(y, fold, P) for n, P in methods.items()}
     out = {"scores_per_fold": {n: {"acc": v[0].round(2).tolist(), "f1": v[1].round(2).tolist()} for n, v in s.items()}}
     for a, b in pairs:
         out[f"{a}_vs_{b}"] = {"acc": nb(s[a][0] - s[b][0]), "f1": nb(s[a][1] - s[b][1])}
     return out
 
 
+def vb():
+    z = np.load(f"{R}/vb_site_frozen_probs.npz")
+    y, fold = z["y"], z["fold"]
+    shape = (len(y), 4)
+    m = {"upload_clip_l14": z["clip_l14_full"].astype(np.float32), "upload_64B": z["dinov2_g_pca16_2bit"].astype(np.float32),
+         "splitnn": out_of_fold(shape, "vb_site_splitnn", "ep50"), "lora_l14": out_of_fold(shape, "vb_site_lora_l14", "p")}
+    pairs = [("upload_clip_l14", "splitnn"), ("upload_64B", "splitnn"), ("lora_l14", "upload_clip_l14"), ("lora_l14", "splitnn")]
+    if all(os.path.exists(f"{R}/vb_site_lora_l14_lr1e-4_e5_f{k}_probs.npz") for k in range(5)):
+        m["lora_l14_lr1e-4"] = out_of_fold(shape, "vb_site_lora_l14_lr1e-4_e5", "p")
+        pairs += [("lora_l14_lr1e-4", "upload_clip_l14"), ("lora_l14_lr1e-4", "lora_l14")]
+    return compare(y, fold, m, pairs)
+
+
 def ws():
     z = np.load(f"{R}/ws_par_onepass_probs.npz")
     y, fold = z["y"], z["fold"]
-
-    def oof(recipe):
-        P = np.zeros((len(y), 7), np.float32)
-        for k in range(5):
-            q = np.load(f"{R}/ws_par_split_{recipe}_f{k}_probs.npz")
-            P[q["te"]] = q["final"].astype(np.float32)
-        return P
-
-    m = {"upload_clip_l14": z["clip_l14|spot+s2"], "logits_clip_l14": z["clip_l14|logits"], "split_vb": oof("vb"), "lora_l14": oof("clipl_lora")}
-    s = {n: per_fold(y, fold, P) for n, P in m.items()}
-    out = {"scores_per_fold": {n: {"acc": v[0].round(2).tolist(), "f1": v[1].round(2).tolist()} for n, v in s.items()}}
-    for a, b in [("upload_clip_l14", "split_vb"), ("lora_l14", "upload_clip_l14"), ("logits_clip_l14", "upload_clip_l14")]:
-        out[f"{a}_vs_{b}"] = {"acc": nb(s[a][0] - s[b][0]), "f1": nb(s[a][1] - s[b][1])}
-    return out
+    shape = (len(y), 7)
+    m = {"upload_clip_l14": z["clip_l14|spot+s2"], "logits_clip_l14": z["clip_l14|logits"],
+         "split_vb": out_of_fold(shape, "ws_par_split_vb", "final"), "lora_l14": out_of_fold(shape, "ws_par_split_clipl_lora", "final")}
+    return compare(y, fold, m, [("upload_clip_l14", "split_vb"), ("lora_l14", "upload_clip_l14"), ("logits_clip_l14", "upload_clip_l14")])
 
 
 if __name__ == "__main__":

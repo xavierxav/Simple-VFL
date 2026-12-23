@@ -18,7 +18,7 @@ needs a CUDA GPU and the original data, which the scripts download. To only rebu
 | Cost | `s6` (time), `s25` (FLOPs) |
 | Attacks and protections | `s4`, `s20`, `s21` (image reconstruction), `s13` (encrypted ridge); DP noise in `s2` and `s24` |
 
-- `pe_common.py`, `pe_encoders.py`, `pe_split.py`: shared code. `fold_level_tests.py`, `nb_ratio_recompute.py`:
+- `pe_common.py`, `pe_encoders.py`, `pe_split.py`, `pe_utils.py` (stages) and `make_common.py` (`make_*.py`): shared code. `fold_level_tests.py`, `nb_ratio_recompute.py`:
   intervals over the folds. `make_*.py`: tables, figures and numbers of the paper.
 - `kaggle_*/`, `run_chain*.sh`, `colab*`, `vbctl.sh`, `keepalive.sh`: how the runs were launched on Kaggle and Colab,
   kept for the record; they depend on our machines.

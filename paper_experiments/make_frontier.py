@@ -18,7 +18,6 @@ Pareto-optimal: no other point is at least as cheap and at least as good, with o
 """
 
 import csv
-import json
 import os
 import re
 import sys
@@ -29,41 +28,21 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import matplotlib.ticker  # noqa: E402
 import numpy as np  # noqa: E402
+from make_common import (  # noqa: E402
+    C, K, KiB, MiB, N_TR, N_TR_H, RC, clipb_train_bytes, commas, load_baselines, load_controls_g, load_he, milk_train_bytes, pm, sd, size,
+    spell, write_macros,
+)
+from make_common import load as load_from  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 
 RES = sys.argv[1] if len(sys.argv) > 1 else "paper_results"
 OUT = sys.argv[2] if len(sys.argv) > 2 else "paper/src/gen"
 os.makedirs(OUT, exist_ok=True)
-# style of make_assets2.py
-plt.rcParams.update({"font.size": 8, "axes.spines.top": False, "axes.spines.right": False, "figure.dpi": 150, "axes.grid": True, "grid.alpha": 0.25})
-C = {"teal": "#1a9e9e", "blue": "#2a6fbb", "orange": "#d9772b", "green": "#3a9a5b", "red": "#c0392b", "grey": "#7f8c8d", "purple": "#8e5bb5"}
-KiB, MiB = 1024, 1024 * 1024
+plt.rcParams.update(RC)
 
 
-# ------------------------------------------------------------------ helpers, identical to make_assets2.py
 def load(name):
-    p = os.path.join(RES, name)
-    return json.load(open(p)) if os.path.exists(p) else None
-
-
-def sd(s, key):
-    vals = s.get(key + "s")
-    if vals is not None and len(vals) > 1:
-        return float(np.std(vals, ddof=1))
-    return s.get(key + "_std", 0.0)
-
-
-def pm(s, key="acc", d=1):
-    if s is None or key not in s:
-        return "--"
-    return f"{s[key]:.{d}f}\\,{{\\scriptsize$\\pm${sd(s, key):.{d}f}}}"
-
-
-def size(b):
-    return f"{b / MiB:.2f}\\,MiB" if b >= MiB else (f"{b / KiB:.0f}\\,KiB" if b >= KiB else f"{b:.0f}\\,B")
-
-
-DIG = dict(zip("0123456789", ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"], strict=True))
+    return load_from(RES, name)
 
 
 # ------------------------------------------------------------------ inputs, as in make_assets2.py
@@ -71,24 +50,9 @@ rep = load("vb_repro_splitresnet.json")
 enc = load("vb224_encoders.json") or {}
 heads224 = enc.get("heads", {})
 cost = enc.get("cost", {})
-Eg = load("vb224_controls_dinov2_g.json") or {}
-if (load("vb224_controls_dinov2_g_dp.json") or {}).get("E4_dp"):  # third review: clipping norm per party
-    Eg["E4_dp"] = load("vb224_controls_dinov2_g_dp.json")["E4_dp"]
+Eg = load_controls_g(RES)
 Eold = load("vb_controls.json") or {}
-he = {}
-for _f in sorted(os.listdir(RES)) if os.path.isdir(RES) else []:
-    if _f.startswith("he_heads") and _f.endswith(".json") and not (_f == "he_heads_ws.json" and os.path.exists(os.path.join(RES, "he_heads_ws_grouped.json"))):
-        _d = load(_f)
-        he.setdefault("he_cost", {}).update(_d.pop("he_cost", {}))
-        for _k, _v in _d.items():  # deep merge: the he_heads_r_* re-runs only add heads (ridge_sel) to existing tasks
-            if isinstance(_v, dict) and isinstance(he.get(_k), dict):
-                for _c, _h in _v.items():
-                    if isinstance(_h, dict) and isinstance(he[_k].get(_c), dict):
-                        he[_k][_c].update(_h)
-                    elif _h or _c not in he[_k]:
-                        he[_k][_c] = _h
-            else:
-                he[_k] = _v
+he = load_he(RES)
 milk = load("milk_heads.json") or {}
 msplit = load("milk_split.json") or {}
 msplit2 = load("milk_split_v2.json") or {}  # frozen bottoms under the split-learning recipe
@@ -98,9 +62,7 @@ clipb = load("vb_split_clipb.json") or {}
 combo = load("vb224_combo.json") or {}
 mf = load("milk_frontier.json") or {}  # s24 milk: per-party PCA-k x bits (nested per-fold validation selection), few-round logit heads
 rn = load("vb224_controls_resnet.json") or {}  # s24 vb: ImageNet-supervised ResNet controls (one-shot heads, PCA-k x bits)
-base = {k: load(f"baseline_{k}.json") for k in ["splitnn_all", "splitnn_rgb", "splitnn_rgb_pt", "ssl_all", "ssl_rgb", "nat_all"]}
-K, N_TR = 16, 3142
-N_TR_H, N_VA_H, N_TE = int(N_TR * 0.85), N_TR - int(N_TR * 0.85), 785
+base = load_baselines(RES)
 D = 1536
 FL = load("frontier_flops.json") or {}  # s25_frontier_flops.py: FLOPs of the ResNet-18 bottoms that vb224_encoders.json does not cover
 GF = {k: v["flops_per_image"] / 1e9 for k, v in cost.items()}  # forward GFLOPs per image (vb224_encoders.json, 224 px; VertiBench bottom 158 px)
@@ -130,6 +92,12 @@ N_TR_MILK = [milk["n_lesions"] - _fc[f] - _fc[(f + 1) % len(_fc)] for f in range
 def n_batches(n, bs):
     """Mini-batches per epoch of the training loops (range(0, n, bs), a last batch of one sample is skipped)."""
     return n // bs + (1 if n % bs >= 2 else 0)
+
+
+def milk_batches(bs):
+    """Mini-batches per epoch on MILK10k, mean over the folds (an int when it is one)."""
+    nb = float(np.mean([n_batches(n, bs) for n in N_TR_MILK]))
+    return int(nb) if nb.is_integer() else nb
 
 
 # Sequential messages until the model is trained (one-way, party <-> server; synchronous steps, any number of parties in parallel):
@@ -164,11 +132,8 @@ FAM = {
 MENC = ("dinov2_b", "clip_b16", "dinov2_g", "clip_l14")  # MILK10k encoders
 RN_PCA = [k for k in ("resnet18_in1k_224", "resnet50_in1k_224") if (rn.get(k) or {}).get("E7_selected")]
 MK_LOGITS = any(f"clin+derm|logits{mf.get('K')}|bal" in (mf.get(k) or {}).get("heads", {}) for k in MENC)
-if RN_PCA:  # ImageNet ResNet PCA points: shorter labels, so that the hollow-marker legend keeps one row
-    FAM["nf_frozen"] = ("ImageNet ResNet / random ViT", "o", C["grey"], False)
+if RN_PCA:
     FAM["nf_pca"] = ("ImageNet ResNet + PCA", "o", C["grey"], False)
-if MK_LOGITS:  # 4 logits per party on VertiBench, 7 on MILK10k
-    FAM["fm_logits"] = ("logit heads", "D", C["purple"], True)
 FAM_LONG = {"fm_local_ssl": "foundation one-shot after local self-supervised adaptation (SimCLR, no labels)", "fm_oneshot": "foundation one-shot frozen", "fm_pca": "foundation one-shot + PCA-k x bits", "fm_logits": "foundation logit heads (4 logits per party)",
             "fm_split_frozen": "foundation split learning frozen bottoms", "fm_split_lora": "foundation split LoRA",
             "fm_split_ft": "foundation split full fine-tuning", "fm_he": "HE head (foundation features)", "fm_dp": "DP upload (foundation features)",
@@ -184,7 +149,7 @@ P = []  # all points
 
 
 def add(bench, name, fam, s, key, nbytes, epochs, backprop, sees, source, *, table=None, macros=(), cost_note="", encoder="", in_set=True,
-        val_selected="", mean=None, std=None, n=None, extra_bytes=None, label=None, msgs=1, msgs_rule="one upload", gflops=None, gflops_rule="",
+        val_selected="", mean=None, std=None, n=None, extra_bytes=None, msgs=1, msgs_rule="one upload", gflops=None, gflops_rule="",
         cacheable=False):
     """One method = one point.  s: summary dict of the results (mean, per-seed values or std), key: 'acc' or 'f1'.
     epochs: passes over the training data with interaction (1 for one upload); msgs: sequential messages (rule above msgs_split);
@@ -198,7 +163,7 @@ def add(bench, name, fam, s, key, nbytes, epochs, backprop, sees, source, *, tab
                   bytes_per_sample=float(nbytes), bytes_human=size(nbytes).replace("\\,", " "), epochs=epochs, rounds=msgs, rounds_rule=msgs_rule,
                   party_gflops=None if gflops is None else float(gflops), gflops_rule=gflops_rule, party_compute_cacheable=cacheable,
                   party_backprop=backprop, party_backprop_bool=backprop != "none", server_sees=sees, val_selected=val_selected, in_pareto_set=in_set,
-                  cost_note=cost_note, aggregate_bytes_per_sample_not_counted=extra_bytes, source=source, table=table or "", label=label or name,
+                  cost_note=cost_note, aggregate_bytes_per_sample_not_counted=extra_bytes, source=source, table=table or "",
                   _check=(table, pm(s, key) if s is not None else f"{m:.1f}\\,{{\\scriptsize$\\pm${e:.1f}}}", size(nbytes)), _macros=macros))
 
 
@@ -207,14 +172,14 @@ SN_TEXT = "4 x K x 512 x epochs (512-d fp16 activations up, gradients down, ever
 
 # ------------------------------------------------------------------ VertiBench: split learning (tab_main)
 add(VB, "SplitNN, published (ResNet-18, 13 bands)", "nf_split", None, "acc", 4 * K * 512 * 50, 50, "full ResNet-18 bottom", "activations + gradients",
-    "make_assets2.py (hard-coded, wu2024vertibench)", table="tab_main.tex", mean=81.2, std=0.4, label="SplitNN (published)",
+    "make_assets2.py (hard-coded, wu2024vertibench)", table="tab_main.tex", mean=81.2, std=0.4,
     cost_note=SN_TEXT + "; literature number, left out of the Pareto set and the figure (our reproduction below is plotted)", in_set=False,
     msgs=msgs_split(50, n_batches(N_TR, BS_REPRO), val=False), msgs_rule=f"50 epochs x {n_batches(N_TR, BS_REPRO)} batches of {BS_REPRO} x 2 (s8 recipe)",
     gflops=3 * GF["vertibench_resnet18_bottom_158px"] * 50, gflops_rule="3 x forward x 50 epochs (tab_main)")
 if rep:
     nb = n_batches(N_TR, BS_REPRO)  # s8: the whole official training set, batch 32, no validation pass (last epoch is tested)
     add(VB, "SplitNN, VertiBench recipe (ResNet-18, 13 bands)", "nf_split", rep["last_epoch"], "acc", 4 * K * 512 * 50, 50, "full ResNet-18 bottom",
-        "activations + gradients", "vb_repro_splitresnet.json:last_epoch", table="tab_main.tex", cost_note=SN_TEXT, label="SplitNN",
+        "activations + gradients", "vb_repro_splitresnet.json:last_epoch", table="tab_main.tex", cost_note=SN_TEXT,
         msgs=msgs_split(50, nb, val=False), msgs_rule=f"50 epochs x {nb} batches of {BS_REPRO} x 2 (s8, no validation pass)",
         gflops=3 * GF["vertibench_resnet18_bottom_158px"] * 50, gflops_rule="3 x forward x 50 epochs (tab_main)")
 for k, lab in (("splitnn_all", "SplitNN, our recipe, scratch (13 bands)"), ("splitnn_rgb", "SplitNN, our recipe, scratch (RGB)"),
@@ -231,9 +196,7 @@ for k, fam in (("clip_b16_lora", "fm_split_lora"), ("clip_b16_frozen", "fm_split
     if not s.get("summary"):
         continue
     E = s["infos"][0]["epochs"]
-    tr_bytes = np.mean([i["bytes_per_train_sample"] for i in s["infos"]]) * 2 * E * N_TR_H / (2 * E * N_TR_H + E * N_VA_H + N_TE)
-    if k.endswith("frozen"):  # frozen bottoms need no gradients: one augmented upload per epoch
-        tr_bytes /= 2
+    tr_bytes = clipb_train_bytes(s, k.endswith("frozen"))
     nb = n_batches(N_TR_H, BS_CLIPB)
     add(VB, f"CLIP-B bottoms, {'LoRA' if 'lora' in k else 'frozen'} (split)", fam, s["summary"], "acc", tr_bytes, E,
         "LoRA adapters (r=16)" if "lora" in k else "none", "activations + gradients" if "lora" in k else "activations (augmented views)",
@@ -383,10 +346,9 @@ for k, fam, lab in (("resnet18", "nf_split", "ResNet-18, scratch (split)"), ("re
     s = msplit.get(k)
     if not s:
         continue
-    E = s["epochs"]  # training passes only (activations up, gradients down), as in Table 1: 3,144 training, 1,048 val. and test lesions
-    up = s["bytes_per_train_sample"] * 2 * E * 3144 / (2 * E * 3144 + E * 1048 + 1048)
-    nb = float(np.mean([n_batches(n, BS_MILK) for n in N_TR_MILK]))
-    nb = int(nb) if nb.is_integer() else nb
+    E = s["epochs"]
+    up = milk_train_bytes(s)
+    nb = milk_batches(BS_MILK)
     fk = "milk_resnet18_224px" if k.startswith("resnet18") else k.rsplit("_", 1)[0] + "_224"  # MILK10k images are 224 px (s11 SIZE)
     add(MK, lab, fam, s, "f1", up, E, {"nf_split": "full ResNet-18 bottom", "fm_split_lora": "LoRA adapters (r=16)", "fm_split_ft": "full ViT backbone"}[fam],
         "activations + gradients", f"milk_split.json:{k}", table="tab_freeze.tex", encoder=lab.split(",")[0],
@@ -395,9 +357,8 @@ for k, fam, lab in (("resnet18", "nf_split", "ResNet-18, scratch (split)"), ("re
         gflops=3 * GF[fk] * E if fk in GF else None, gflops_rule=f"3 x forward x epochs (rule of tab_main), forward of {fk}")
 # MILK10k, s33: each party adapts DINOv2-B locally with SimCLR (LoRA r=16, no labels, unanchored), then uploads once; late fusion at the
 # fixed weight 0.5, as the frozen 8-view points. Per-fold mean over the adaptation seeds (rep0: fixed-weight re-scoring of stored probs).
-_ssl = [((load("milk_unsup_inductive_fixed_rep0.json") or {}).get("methods", {}).get("simclr_plain", {}).get("clin+derm|8view|late_fixed0.5"))]
-_ssl += [((load(f"milk_unsup_inductive_rep{r}.json") or {}).get("methods", {}).get("simclr_plain", {}).get("clin+derm|8view|late_fixed0.5"))
-         for r in (1, 2)]
+_ssl = [(load(f"milk_unsup_inductive_{rep}.json") or {}).get("methods", {}).get("simclr_plain", {}).get("clin+derm|8view|late_fixed0.5")
+        for rep in ("fixed_rep0", "rep1", "rep2")]
 _ssl = [x for x in _ssl if x]
 if _ssl:
     _f = np.mean([np.asarray(x["f1s"], dtype=float) for x in _ssl], axis=0)
@@ -424,9 +385,8 @@ for k, mt in (("dinov2_b_frozen", "srFrozenB"), ("clip_b16_frozen", "srFrozenCb"
     if not s:
         continue
     E = s["epochs"]
-    up = s["bytes_per_train_sample"] * 2 * E * 3144 / (2 * E * 3144 + E * 1048 + 1048) / 2  # frozen bottoms need no gradients (rule of tab_main)
-    nb = float(np.mean([n_batches(n, BS_MILK) for n in N_TR_MILK]))
-    nb = int(nb) if nb.is_integer() else nb
+    up = milk_train_bytes(s) / 2  # frozen bottoms need no gradients (rule of tab_main)
+    nb = milk_batches(BS_MILK)
     add(MK, f"{NAME[k.rsplit('_', 1)[0]]}, frozen bottoms (split)", "fm_split_frozen", s, "f1", up, E, "none", "activations (augmented views)",
         f"milk_split_v2.json:{k}", macros=((mt, f"{s['f1']:.1f}"),), encoder=NAME[k.rsplit("_", 1)[0]],
         cost_note="derived: formula of tab_freeze, halved for frozen bottoms as tab_main (no table shows this upload)", msgs=msgs_split(E, nb, grads=False),
@@ -491,8 +451,7 @@ for k in MENC:
         Km, Cm, Em = mf["K"], mf["C"], float(np.mean(h["epochs_run"]))
         up = Em * 2 * Km * Cm * 2  # training passes only: C fp16 logits up, C gradients down per epoch (rule of the VertiBench 4-logit head)
         assert abs(up - h["bytes_per_train_sample"]) < 1e-6 * up, k
-        nb = float(np.mean([n_batches(n, BS_HEAD) for n in N_TR_MILK]))
-        nb = int(nb) if nb.is_integer() else nb
+        nb = milk_batches(BS_HEAD)
         add(MK, f"{NAME[k]}, {Cm}-logit MLP per party", "fm_logits", h, "f1", up, Em, "party MLP head on frozen features", "logits + gradients",
             f"milk_frontier.json:{k}.heads.clin+derm|logits{Km}|bal", encoder=NAME[k],
             cost_note=f"mean(epochs_run) x 2 x K x C x 2 (C={Cm} fp16 logits up, C gradients down per epoch), rule of tab_main",
@@ -503,10 +462,14 @@ for k in MENC:
 
 
 # ------------------------------------------------------------------ Pareto sets
-def pareto(pts):
-    """Upper-left envelope: fewer bytes and higher metric are better; ties in bytes keep the best metric."""
+def n_bytes(p):
+    return p["bytes_per_sample"]
+
+
+def pareto(pts, xf=n_bytes, low=True):
+    """Pareto set for (x, metric): x lower (low=True) or higher is better, metric higher is better; ties in x keep the best metric."""
     out, best = [], -np.inf
-    for p in sorted(pts, key=lambda p: (p["bytes_per_sample"], -p["metric_mean"])):
+    for p in sorted(pts, key=lambda p: (xf(p) if low else -xf(p), -p["metric_mean"])):
         if p["metric_mean"] > best:
             out.append(p)
             best = p["metric_mean"]
@@ -550,16 +513,6 @@ def exposure_rank(p):
     return 7  # fm_he
 
 
-def pareto_by(pts, xf, low=True):
-    """Pareto set for (x, metric): x lower (low=True) or higher is better, metric higher is better; ties in x keep the best metric."""
-    out, best = [], -np.inf
-    for p in sorted(pts, key=lambda p: (xf(p) if low else -xf(p), -p["metric_mean"])):
-        if p["metric_mean"] > best:
-            out.append(p)
-            best = p["metric_mean"]
-    return out
-
-
 XF = {"rounds": lambda p: p["rounds"], "gflops": lambda p: p["party_gflops"], "exposure": lambda p: p["exposure_rank"]}
 for p in P:
     p["exposure_rank"] = exposure_rank(p)
@@ -567,7 +520,7 @@ for p in P:
 for bench in (VB, MK):
     pts = [p for p in P if p["benchmark"] == bench and p["in_pareto_set"]]
     for ax_, low in (("rounds", True), ("gflops", True), ("exposure", False)):
-        fr = {id(q) for q in pareto_by([q for q in pts if XF[ax_](q) is not None], XF[ax_], low)}
+        fr = {id(q) for q in pareto([q for q in pts if XF[ax_](q) is not None], XF[ax_], low)}
         for q in P:
             if q["benchmark"] == bench:
                 q[f"pareto_{ax_}"] = id(q) in fr
@@ -662,6 +615,27 @@ def label(ax, txt, p, xy, ha="left", color="#222222"):
                 arrowprops=dict(arrowstyle="-", lw=0.35, color="#8a8a8a", shrinkA=1.5, shrinkB=2.5), zorder=5)
 
 
+def draw_points(ax, pts, lo, x_of, sizes, alpha, hollow_edge=None):
+    """One marker per point and its error bar, filled with a foundation encoder, hollow without.  sizes: (PCA curves, P / X, *, others);
+    hollow_edge: edge colour of the hollow markers, else the family colour.  Returns the points below the y-range, which are not drawn."""
+    below = []
+    for fam, (_lab, mk, col, fm) in FAM.items():
+        q = [p for p in pts if p["fam"] == fam]
+        vis = [p for p in q if p["metric_mean"] >= lo]
+        below += [p for p in q if p["metric_mean"] < lo]
+        if not vis:
+            continue
+        x, y, e = (np.array([f(p) for p in vis]) for f in (x_of, lambda p: p["metric_mean"], lambda p: p["metric_std"]))
+        ax.errorbar(x, y, yerr=e, fmt="none", ecolor=col if fm else C["grey"], elinewidth=0.5, alpha=alpha, capsize=0, zorder=2)
+        curve, plus, star, other = sizes
+        ms = curve if fam in ("fm_pca", "nf_pca") else (plus if mk in "PX" else (star if mk == "*" else other))
+        if fm:
+            ax.scatter(x, y, s=ms, marker=mk, c=col, edgecolors="white", linewidths=0.4, zorder=3)
+        else:
+            ax.scatter(x, y, s=ms, marker=mk, facecolors="white", edgecolors=hollow_edge or col, linewidths=0.9, zorder=3)
+    return below
+
+
 fig, axs = plt.subplots(2, 1, figsize=(4.8, 5.4), sharex=True)
 for ax, bench in zip(axs, (VB, MK), strict=True):
     pts = f1_points(bench)
@@ -676,20 +650,7 @@ for ax, bench in zip(axs, (VB, MK), strict=True):
     assert {id(p) for p in fr} == {id(p) for p in P if p["benchmark"] == bench and p["pareto"]}, "Fig. 1 envelope differs from the full one"
     xs, ys = [p["bytes_per_sample"] for p in fr], [p["metric_mean"] for p in fr]
     ax.step(xs + [XL[1]], ys + [ys[-1]], where="post", color="k", lw=0.7, ls=(0, (3, 2)), zorder=1)
-    below = []
-    for fam, (_lab, mk, col, fm) in FAM.items():
-        q = [p for p in pts if p["fam"] == fam]
-        vis = [p for p in q if p["metric_mean"] >= lo]
-        below += [p for p in q if p["metric_mean"] < lo]
-        if not vis:
-            continue
-        x, y, e = (np.array([p[c] for p in vis]) for c in ("bytes_per_sample", "metric_mean", "metric_std"))
-        ax.errorbar(x, y, yerr=e, fmt="none", ecolor=col if fm else C["grey"], elinewidth=0.5, alpha=0.4, capsize=0, zorder=2)
-        ms = 13 if fam in ("fm_pca", "nf_pca") else (30 if mk in "PX" else (70 if mk == "*" else 24))
-        if fm:
-            ax.scatter(x, y, s=ms, marker=mk, c=col, edgecolors="white", linewidths=0.4, zorder=3)
-        else:
-            ax.scatter(x, y, s=ms, marker=mk, facecolors="white", edgecolors="#555555", linewidths=0.9, zorder=3)
+    below = draw_points(ax, pts, lo, n_bytes, (13, 30, 70, 24), 0.4, hollow_edge="#555555")
     ax.scatter(xs, ys, s=62, facecolors="none", edgecolors="k", linewidths=0.6, zorder=4)
     if below:
         ax.text(0.99, 0.02, f"not shown: {len(below)} DP uploads, {min(p['metric_mean'] for p in below):.0f}–{max(p['metric_mean'] for p in below):.0f} %",
@@ -750,7 +711,7 @@ print("wrote fig_frontier.pdf, fig_frontier.png")
 # ------------------------------------------------------------------ the same frontier on other axes: fig_frontier_axes.pdf (VertiBench), _milk.pdf
 # (a) bytes (as fig_frontier), (b) sequential messages, (c) party-side GFLOPs per training image, (d) exposure ladder (ordinal, jittered)
 AXES = {
-    "bytes": dict(x=lambda p: p["bytes_per_sample"], low=True, base=2, xlim=XL, xlabel="bytes exchanged per sample (all parties)",
+    "bytes": dict(x=n_bytes, low=True, base=2, xlim=XL, xlabel="bytes exchanged per sample (all parties)",
                   ticks=([32, KiB, 32 * KiB, MiB], ["32 B", "1 KiB", "32 KiB", "1 MiB"]), title="(a) communication volume"),
     "rounds": dict(x=lambda p: p["rounds"], low=True, base=10, xlim=(0.6, 3e4), xlabel="sequential messages until trained",
                    ticks=([1, 10, 100, 1000, 10000], ["1", "10", "100", "1k", "10k"]), title="(b) interaction"),
@@ -787,7 +748,7 @@ def frontier_panel(ax, bench, axis, yl):
         ax.plot([p["bytes_per_sample"] for p in pc], [p["metric_mean"] for p in pc], color=C["green"], lw=0.8, zorder=2)
     if axis == "bytes":
         rn_lines(ax, pts)
-    fr = pareto_by(pts, A["x"], A["low"])
+    fr = pareto(pts, A["x"], A["low"])
     assert {id(p) for p in fr} == {id(p) for p in pts if p["pareto" if axis == "bytes" else "pareto_" + axis]}, (bench, axis)
     if axis == "exposure":  # best metric at this level of exposure or a lower one: a non-increasing staircase
         env = [max((p["metric_mean"] for p in pts if p["exposure_rank"] >= r), default=np.nan) for r in range(len(EXPO))]
@@ -799,20 +760,7 @@ def frontier_panel(ax, bench, axis, yl):
     else:
         xs, ys = [A["x"](p) for p in fr], [p["metric_mean"] for p in fr]
         ax.step(xs + [A["xlim"][1]], ys + [ys[-1]], where="post", color="k", lw=0.7, ls=(0, (3, 2)), zorder=1)
-    below = []
-    for fam, (_lab, mk, col, fm) in FAM.items():
-        q = [p for p in pts if p["fam"] == fam]
-        vis = [p for p in q if p["metric_mean"] >= lo]
-        below += [p for p in q if p["metric_mean"] < lo]
-        if not vis:
-            continue
-        x, y, e = np.array([p["_x"] for p in vis]), np.array([p["metric_mean"] for p in vis]), np.array([p["metric_std"] for p in vis])
-        ax.errorbar(x, y, yerr=e, fmt="none", ecolor=col if fm else C["grey"], elinewidth=0.5, alpha=0.45, capsize=0, zorder=2)
-        ms = 12 if fam in ("fm_pca", "nf_pca") else (26 if mk in "PX" else (60 if mk == "*" else 20))
-        if fm:
-            ax.scatter(x, y, s=ms, marker=mk, c=col, edgecolors="white", linewidths=0.4, zorder=3)
-        else:
-            ax.scatter(x, y, s=ms, marker=mk, facecolors="white", edgecolors=col, linewidths=0.9, zorder=3)
+    below = draw_points(ax, pts, lo, lambda p: p["_x"], (12, 26, 60, 20), 0.45)
     ax.scatter([p["_x"] for p in fr], [p["metric_mean"] for p in fr], s=58, facecolors="none", edgecolors="k", linewidths=0.6, zorder=4)
     if A["base"]:
         ax.set_xscale("log", base=A["base"])
@@ -838,6 +786,29 @@ NOTE = dict(fontsize=4.8, color="#555555")
 DIM = re.compile(r"(PCA-\d+|full)")
 
 
+def merge_notes(foot):
+    """Footnotes '(a) text' merged over the panels that share their text: {text: [letters]}."""
+    merged = {}
+    for f in foot:
+        merged.setdefault(f[4:], []).append(f[1])
+    return merged
+
+
+def one_upload(ax, one_y, x_text, fontsize):
+    """Pointer to the one-upload column of a messages panel."""
+    ax.annotate("one upload", (1, one_y), xytext=(x_text, one_y), textcoords="data", va="center", fontsize=fontsize, style="italic", color="#333333",
+                arrowprops=dict(arrowstyle="-|>", lw=0.5, color="#444444", shrinkA=1, shrinkB=4, mutation_scale=5))
+
+
+def save_axes(fig, fname):
+    fig.savefig(os.path.join(OUT, fname + ".pdf"), metadata={"CreationDate": None})
+    fig.savefig(os.path.join(OUT, fname + ".png"), dpi=220)
+    plt.close(fig)
+    for p in P:
+        p.pop("_x", None)
+    print(f"wrote {fname}.pdf, {fname}.png")
+
+
 def axes_figure(bench, yl, yl_exp, one_y, fname):
     """2 x 2 panels; one_y: height (data units) of the "one upload" pointer in (b), in a gap of the HE column."""
     H = 5.3
@@ -854,10 +825,7 @@ def axes_figure(bench, yl, yl_exp, one_y, fname):
         if axis == "exposure":
             ax.tick_params(axis="x", pad=1.5)
     # merge "(a) 7 points below ... (b) 7 points below ..." into "(a)-(c) 7 points below ..."
-    merged = {}
-    for f in foot:
-        merged.setdefault(f[4:], []).append(f[1])
-    foot = [(f"({k[0]})" if len(k) == 1 else f"({k[0]})–({k[-1]})") + " " + t for t, k in merged.items()]
+    foot = [(f"({k[0]})" if len(k) == 1 else f"({k[0]})–({k[-1]})") + " " + t for t, k in merge_notes(foot).items()]
     pts = [p for p in P if p["benchmark"] == bench and p["in_pareto_set"]]
     have = {p["fam"] for p in pts}
     miss = [n for f, n in (("fm_dp", "DP uploads"), ("fm_logits", "4-logit heads")) if f not in have and any(q["fam"] == f for q in P)]
@@ -867,8 +835,7 @@ def axes_figure(bench, yl, yl_exp, one_y, fname):
     for ax in axs[:, 0]:
         ax.set_ylabel(ylab, fontsize=7)
     # (b): the one-upload column
-    axs[0, 1].annotate("one upload", (1, one_y), xytext=(12, one_y), textcoords="data", va="center", fontsize=5.8, style="italic", color="#333333",
-                       arrowprops=dict(arrowstyle="-|>", lw=0.5, color="#444444", shrinkA=1, shrinkB=4, mutation_scale=5))
+    one_upload(axs[0, 1], one_y, 12, 5.8)
     # (c): what is cacheable
     if RN_PCA:  # the ImageNet ResNets fill the lower left
         axs[1, 0].text(0.02, 0.98, "frozen encoders: one\nforward pass, cacheable", transform=axs[1, 0].transAxes, ha="left", va="top", **NOTE)
@@ -900,12 +867,7 @@ def axes_figure(bench, yl, yl_exp, one_y, fname):
     fig.legend(handles=H1, ncol=4, loc="lower left", bbox_to_anchor=(0.0, 0.26 / H), title="foundation model (filled markers)", **kw)
     fig.legend(handles=H2, ncol=NC2, loc="lower left", bbox_to_anchor=(0.0, 0.0), title="no foundation model (hollow markers)", **kw)
     fig.tight_layout(rect=(0, 0.8 / H, 1, 1), w_pad=1.0, h_pad=0.6)
-    fig.savefig(os.path.join(OUT, fname + ".pdf"), metadata={"CreationDate": None})
-    fig.savefig(os.path.join(OUT, fname + ".png"), dpi=220)
-    plt.close(fig)
-    for p in P:
-        p.pop("_x", None)
-    print(f"wrote {fname}.pdf, {fname}.png")
+    save_axes(fig, fname)
 
 
 axes_figure(VB, YL[VB], (50.0, 88.5), 80.75, "fig_frontier_axes")
@@ -915,59 +877,35 @@ axes_figure(MK, YL[MK], (38.0, 65.5), 59.0, "fig_frontier_axes_milk")
 def axes_figure_both(rows, fname):
     """Appendix figure: messages and party compute (bytes are in fig_frontier), one row per benchmark. Exposure is not an ordered
     axis (only some inclusions are provable), so it is described in a table of the paper instead of plotted.
-    rows: (bench, y-range, y-range of the exposure panel (unused), height of the "one upload" pointer)."""
+    rows: (bench, y-range, height of the "one upload" pointer)."""
     H = 4.7
     fig, axs = plt.subplots(len(rows), 2, figsize=(4.8, H), squeeze=False)
     foot = []
-    for r, (bench, yl, yl_exp, one_y) in enumerate(rows):
-        pts = [p for p in P if p["benchmark"] == bench and p["in_pareto_set"]]
+    for r, (bench, yl, one_y) in enumerate(rows):
         for c, axis in enumerate(("rounds", "gflops")):
             ax = axs[r, c]
-            below, nox = frontier_panel(ax, bench, axis, yl_exp if axis == "exposure" else yl)
+            below, nox = frontier_panel(ax, bench, axis, yl)
             letter = "abcdefghijkl"[2 * r + c]
-            ax.set_title(f"({letter}) " + ("messages", "party compute", "what the server sees")[c], fontsize=6.5, loc="left")
-            ax.set_xlabel(("sequential messages", "party GFLOPs per image",
-                           "most exposed  →  least exposed")[c] if r == len(rows) - 1 else "", fontsize=5.8)
+            ax.set_title(f"({letter}) " + ("messages", "party compute")[c], fontsize=6.5, loc="left")
+            ax.set_xlabel(("sequential messages", "party GFLOPs per image")[c] if r == len(rows) - 1 else "", fontsize=5.8)
             ax.tick_params(labelsize=5.6)
-            if axis == "exposure":
-                ax.set_xticklabels(["act. +\ngrad.", "plain", "PCA /\nquant.", "logits", "DP\n$\\varepsilon$=64", "DP\n$\\varepsilon$=8",
-                                    "DP\n$\\varepsilon$=1", "CKKS"])
-                ax.tick_params(axis="x", labelsize=4.6, pad=1.5)
             if below:
                 foot.append(f"({letter}) {len(below)} points below the y-range ({min(p['metric_mean'] for p in below):.0f}–"
                             f"{max(p['metric_mean'] for p in below):.0f} %)")
             if nox:
                 foot.append(f"({letter}) no FLOPs recorded: " + ", ".join(p["name"].split(",")[0] for p in nox))
             if axis == "rounds":
-                ax.annotate("one upload", (1, one_y), xytext=(14, one_y), textcoords="data", va="center", fontsize=5.2, style="italic",
-                            color="#333333", arrowprops=dict(arrowstyle="-|>", lw=0.5, color="#444444", shrinkA=1, shrinkB=4, mutation_scale=5))
-            if axis == "exposure":
-                for k in range(len(EXPO)):
-                    if not any(p["exposure_rank"] == k for p in pts):
-                        ax.text(k, yl_exp[0] + 0.04 * (yl_exp[1] - yl_exp[0]), "not\nrun", ha="center", va="bottom", fontsize=4.4,
-                                color="#888888", style="italic")
-                if any(p["fam"] == "fm_dp" for p in pts):
-                    ax.text(0.02, 0.03, "DP columns, left to right:\nPCA-16, PCA-64, full dim.", transform=ax.transAxes, ha="left",
-                            va="bottom", **NOTE)
+                one_upload(ax, one_y, 14, 5.2)
         axs[r, 0].set_ylabel(bench.replace(" Satellite", "") + "\n" + ("accuracy (%)" if bench == VB else "macro F1 (%)"), fontsize=6.5)
-        axs[r, 1].set_ylabel("")
-    merged = {}
-    for f in foot:
-        merged.setdefault(f[4:], []).append(f[1])
-    foot = [", ".join(f"({k})" for k in ks) + " " + t for t, ks in merged.items()]
+    foot = [", ".join(f"({k})" for k in ks) + " " + t for t, ks in merge_notes(foot).items()]
     fig.text(0.01, 0.80 / H, "; ".join(foot), ha="left", va="bottom", **NOTE)
     fig.legend(handles=H1, ncol=4, loc="lower left", bbox_to_anchor=(0.0, 0.41 / H), title="foundation model (filled markers)", **kw)
     fig.legend(handles=H2, ncol=3, loc="lower left", bbox_to_anchor=(0.0, 0.0), title="no foundation model (hollow markers)", **kw)
     fig.tight_layout(rect=(0, 0.95 / H, 1, 1), w_pad=0.6, h_pad=0.5)
-    fig.savefig(os.path.join(OUT, fname + ".pdf"), metadata={"CreationDate": None})
-    fig.savefig(os.path.join(OUT, fname + ".png"), dpi=220)
-    plt.close(fig)
-    for p in P:
-        p.pop("_x", None)
-    print(f"wrote {fname}.pdf, {fname}.png")
+    save_axes(fig, fname)
 
 
-axes_figure_both([(VB, YL[VB], (50.0, 88.5), 80.75), (MK, YL[MK], (38.0, 65.5), 59.0)], "fig_frontier_axes_both")
+axes_figure_both([(VB, YL[VB], 80.75), (MK, YL[MK], 59.0)], "fig_frontier_axes_both")
 
 # ------------------------------------------------------------------ tab_summary.tex: one row per approach, both benchmarks (main text)
 def pt(bench, name):
@@ -1014,7 +952,7 @@ MAC = {}
 
 
 def macro(name, value):
-    MAC["fr" + "".join(DIG.get(c, c) for c in name if c.isalnum())] = value
+    MAC["fr" + spell(name)] = value
 
 
 def tex(s):
@@ -1022,6 +960,15 @@ def tex(s):
 
 
 ONESHOT = ("fm_oneshot", "fm_pca", "nf_ssl", "nf_frozen", "nf_pca")  # one upload, plain or compressed features
+
+
+def point_macros(name, p, txt=None):
+    """\\fr<name>Name (txt, or the name of the point p), \\fr<name> (its score) and \\fr<name>Bytes."""
+    macro(f"{name}Name", tex(txt or p["name"]))
+    macro(name, f"{p['metric_mean']:.1f}")
+    macro(f"{name}Bytes", size(p["bytes_per_sample"]))
+
+
 for bench, t in ((VB, "Vb"), (MK, "Milk")):
     allp = [p for p in P if p["benchmark"] == bench]
     pts = [p for p in allp if p["in_pareto_set"]]
@@ -1031,31 +978,19 @@ for bench, t in ((VB, "Vb"), (MK, "Milk")):
     macro(f"{t}NPareto", str(len(fr)))
     macro(f"{t}NParetoFound", str(sum(p["uses_foundation"] for p in fr)))
     macro(f"{t}NParetoNonFound", str(sum(not p["uses_foundation"] for p in fr)))
-    b = max(pts, key=lambda p: p["metric_mean"])
-    macro(f"{t}BestName", tex(b["name"]))
-    macro(f"{t}Best", f"{b['metric_mean']:.1f}")
-    macro(f"{t}BestBytes", size(b["bytes_per_sample"]))
+    point_macros(f"{t}Best", max(pts, key=lambda p: p["metric_mean"]))
     nf = max((p for p in pts if not p["uses_foundation"]), key=lambda p: p["metric_mean"])
-    macro(f"{t}BestNonFoundName", tex(nf["name"]))
-    macro(f"{t}BestNonFound", f"{nf['metric_mean']:.1f}")
-    macro(f"{t}BestNonFoundBytes", size(nf["bytes_per_sample"]))
-    os_ = [p for p in pts if p["fam"] in ONESHOT]
-    bo = max(os_, key=lambda p: p["metric_mean"])
-    macro(f"{t}BestOneShotName", tex(bo["name"]))
-    macro(f"{t}BestOneShot", f"{bo['metric_mean']:.1f}")
-    macro(f"{t}BestOneShotBytes", size(bo["bytes_per_sample"]))
+    point_macros(f"{t}BestNonFound", nf)
+    bo = max((p for p in pts if p["fam"] in ONESHOT), key=lambda p: p["metric_mean"])
+    point_macros(f"{t}BestOneShot", bo)
     macro(f"{t}OneShotOverNonFound", f"{bo['metric_mean'] - nf['metric_mean']:.0f}")  # points, abstract (MILK10k: vs ImageNet ResNet-18 split)
     ch = min((p for p in pts if p["metric_mean"] >= bo["metric_mean"] - 1.0), key=lambda p: (p["bytes_per_sample"], -p["metric_mean"]))
-    macro(f"{t}CheapName", tex(ch["name"]))
-    macro(f"{t}Cheap", f"{ch['metric_mean']:.1f}")
-    macro(f"{t}CheapBytes", size(ch["bytes_per_sample"]))
+    point_macros(f"{t}Cheap", ch)
     macro(f"{t}CheapRatio", f"{bo['bytes_per_sample'] / ch['bytes_per_sample']:.0f}")
     # cheapest foundation point that beats the best non-foundation point, and how much less it exchanges
     cb = min((p for p in pts if p["uses_foundation"] and p["metric_mean"] > nf["metric_mean"]), key=lambda p: p["bytes_per_sample"])
-    macro(f"{t}BeatNonFoundName", tex(cb["name"]))
-    macro(f"{t}BeatNonFound", f"{cb['metric_mean']:.1f}")
-    macro(f"{t}BeatNonFoundBytes", size(cb["bytes_per_sample"]))
-    macro(f"{t}BeatNonFoundRatio", f"{nf['bytes_per_sample'] / cb['bytes_per_sample']:,.0f}".replace(",", "{,}"))
+    point_macros(f"{t}BeatNonFound", cb)
+    macro(f"{t}BeatNonFoundRatio", commas(nf["bytes_per_sample"] / cb["bytes_per_sample"], ",.0f"))
 
 # other axes (fig_frontier_axes): new names only, the macros above keep their names and values
 SPLIT = ("nf_split", "fm_split_frozen", "fm_split_lora", "fm_split_ft")
@@ -1063,7 +998,7 @@ SPLIT = ("nf_split", "fm_split_frozen", "fm_split_lora", "fm_split_ft")
 
 def num(v, nd=None):
     nd = (1 if v < 100 else 0) if nd is None else nd
-    return f"{v:,.{nd}f}".replace(",", "{,}")
+    return commas(v, f",.{nd}f")
 
 
 for bench, t in ((VB, "Vb"), (MK, "Milk")):
@@ -1094,10 +1029,10 @@ for bench, t in ((VB, "Vb"), (MK, "Milk")):
     if lg:
         macro(f"{t}LogitRoundsMin", num(min(lg), 0))
         macro(f"{t}LogitRoundsMax", num(max(lg), 0))
-    he = [p for p in pts if p["fam"] == "fm_he"]
-    assert len({p["rounds"] for p in he}) == 1
-    macro(f"{t}HeRounds", num(he[0]["rounds"], 0))
-    hb = max(he, key=lambda p: p["metric_mean"])
+    hes = [p for p in pts if p["fam"] == "fm_he"]
+    assert len({p["rounds"] for p in hes}) == 1
+    macro(f"{t}HeRounds", num(hes[0]["rounds"], 0))
+    hb = max(hes, key=lambda p: p["metric_mean"])
     macro(f"{t}HeBestName", tex(hb["name"]))
     macro(f"{t}HeBest", f"{hb['metric_mean']:.1f}")
     # DP: what PCA-16 buys over the full dimension at the same epsilon (VertiBench only so far)
@@ -1121,9 +1056,7 @@ lg = [p for p in mpts if p["fam"] == "fm_logits"]
 if lg:
     b = max(lg, key=lambda p: p["metric_mean"])
     ref = {p["_key"]: mf[p["_key"]]["heads"]["clin+derm|mlp2|bal"]["f1"] for p in lg}  # reference MLP on the same features, re-run in s24
-    macro("MilkLogitBestName", tex(b["encoder"]))
-    macro("MilkLogitBest", f"{b['metric_mean']:.1f}")
-    macro("MilkLogitBestBytes", size(b["bytes_per_sample"]))
+    point_macros("MilkLogitBest", b, b["encoder"])
     macro("MilkLogitBestKiB", f"{b['bytes_per_sample'] / KiB:.1f}")
     macro("MilkLogitBestEpochs", f"{b['epochs']:.1f}")
     macro("MilkLogitBestRounds", num(b["rounds"], 0))
@@ -1136,16 +1069,12 @@ if sel_m:
     one = [p for p in mpts if p["fam"] in ("fm_oneshot", "fm_pca") and "views" not in p["name"]]
     top = max(one, key=lambda p: p["metric_mean"])
     kn = min((p for p in one if p["metric_mean"] >= top["metric_mean"] - 1.0), key=lambda p: (p["bytes_per_sample"], -p["metric_mean"]))
-    macro("MilkKneeName", tex(kn["encoder"]))
-    macro("MilkKnee", f"{kn['metric_mean']:.1f}")
-    macro("MilkKneeBytes", size(kn["bytes_per_sample"]))
+    point_macros("MilkKnee", kn, kn["encoder"])
     macro("MilkKneeChoice", choice_txt(*kn["_sel"][:1], kn["_sel"][1]["choices"]) if kn.get("_sel") else "--")
     macro("MilkKneeRefName", tex(top["name"]))
     macro("MilkKneeRef", f"{top['metric_mean']:.1f}")
     s64 = max((p for p in sel_m if p["bytes_per_sample"] <= 64), key=lambda p: p["metric_mean"])  # the frontier at 64 B
-    macro("MilkPca64BName", tex(s64["encoder"]))
-    macro("MilkPca64B", f"{s64['metric_mean']:.1f}")
-    macro("MilkPca64BBytes", size(s64["bytes_per_sample"]))
+    point_macros("MilkPca64B", s64, s64["encoder"])
     macro("MilkPca64BChoice", choice_txt(s64["_sel"][0], s64["_sel"][1]["choices"]))
 # VertiBench, s24 vb: ImageNet ResNet + PCA x bits against DINOv2-g + PCA x bits, both validation-selected within the same budget
 if RN_PCA:
@@ -1167,9 +1096,7 @@ if RN_PCA:
     rr = min((p for p in P if p["fam"] == "nf_pca" and p["metric_mean"] >= sn["metric_mean"]), key=lambda p: p["bytes_per_sample"], default=None)
     gg = min((p for p in P if p["benchmark"] == VB and p["fam"] == "fm_pca" and p["in_pareto_set"] and p["metric_mean"] >= sn["metric_mean"]),
              key=lambda p: p["bytes_per_sample"])
-    macro("VbReachSplitNNFoundName", tex(gg["name"]))
-    macro("VbReachSplitNNFound", f"{gg['metric_mean']:.1f}")
-    macro("VbReachSplitNNFoundBytes", size(gg["bytes_per_sample"]))
+    point_macros("VbReachSplitNNFound", gg)
     macro("VbReachSplitNNFoundRatio", num(sn["bytes_per_sample"] / gg["bytes_per_sample"], 0))  # SplitNN bytes / that point's
     macro("VbReachSplitNNResnetName", tex(rr["name"]) if rr else "none")
     macro("VbReachSplitNNResnet", f"{rr['metric_mean']:.1f}" if rr else "--")
@@ -1178,7 +1105,5 @@ if RN_PCA:
     r18 = rn.get("resnet18_in1k_224", {}).get("heads", {}).get("mlp2")
     if r18:
         macro("VbResnet18OneShot", f"{r18['acc']:.1f}")
-with open(os.path.join(OUT, "macros_frontier.tex"), "w") as f:
-    for k, v in sorted(MAC.items()):
-        f.write(f"\\newcommand{{\\{k}}}{{{v}}}\n")
+write_macros(os.path.join(OUT, "macros_frontier.tex"), MAC)
 print("wrote macros_frontier.tex,", len(MAC), "macros")

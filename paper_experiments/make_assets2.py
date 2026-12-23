@@ -5,7 +5,6 @@ Every number of the paper comes from these files.  Missing inputs are skipped (p
 Spreads are sample standard deviations (ddof=1) recomputed from the per-seed / per-fold values.
 """
 
-import json
 import os
 import sys
 
@@ -14,36 +13,22 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
+from make_common import (  # noqa: E402
+    C, K, RC, clipb_train_bytes, commas, load_baselines, load_controls_g, load_he, milk_train_bytes, pm, sd, size,
+    spell, write_macros,
+)
+from make_common import load as load_from  # noqa: E402
+from pe_utils import nb_test  # noqa: E402
 
 RES = sys.argv[1] if len(sys.argv) > 1 else "paper_results"
 OUT = sys.argv[2] if len(sys.argv) > 2 else "paper/src/gen"
 os.makedirs(OUT, exist_ok=True)
-plt.rcParams.update({"font.size": 8, "axes.spines.top": False, "axes.spines.right": False, "figure.dpi": 150, "axes.grid": True, "grid.alpha": 0.25})
-C = {"blue": "#2a6fbb", "orange": "#d9772b", "green": "#3a9a5b", "red": "#c0392b", "grey": "#7f8c8d", "purple": "#8e5bb5"}
-KiB, MiB = 1024, 1024 * 1024
+plt.rcParams.update(RC)
 MACROS = {}
 
 
 def load(name):
-    p = os.path.join(RES, name)
-    return json.load(open(p)) if os.path.exists(p) else None
-
-
-def sd(s, key):
-    vals = s.get(key + "s")
-    if vals is not None and len(vals) > 1:
-        return float(np.std(vals, ddof=1))
-    return s.get(key + "_std", 0.0)
-
-
-def pm(s, key="acc", d=1):
-    if s is None or key not in s:
-        return "--"
-    return f"{s[key]:.{d}f}\\,{{\\scriptsize$\\pm${sd(s, key):.{d}f}}}"
-
-
-def size(b):
-    return f"{b / MiB:.2f}\\,MiB" if b >= MiB else (f"{b / KiB:.0f}\\,KiB" if b >= KiB else f"{b:.0f}\\,B")
+    return load_from(RES, name)
 
 
 def write(name, text):
@@ -52,16 +37,21 @@ def write(name, text):
     print("wrote", name)
 
 
-DIG = dict(zip("0123456789", ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"]))
-
-
 def macro(name, value):
-    """LaTeX macro names cannot contain digits or punctuation: spell digits out, drop the rest."""
-    MACROS["".join(DIG.get(c, c) for c in name if c.isalnum())] = value
+    MACROS[spell(name)] = value
 
 
-def f1(x, d=1):
-    return f"{x:.{d}f}"
+def f1(x):
+    return f"{x:.1f}"
+
+
+def signed(x):
+    return ("+" if x >= 0 else "$-$") + f"{abs(x):.1f}"
+
+
+def p_value(p):
+    """Relation and p-value, for math mode."""
+    return f"{{=}}{p:.3f}" if p >= 0.001 else "{<}0.001"
 
 
 # ------------------------------------------------------------------ inputs
@@ -69,9 +59,7 @@ rep = load("vb_repro_splitresnet.json")
 enc = load("vb224_encoders.json") or {}
 heads224 = enc.get("heads", {})
 cost = enc.get("cost", {})
-Eg = load("vb224_controls_dinov2_g.json") or {}
-if (load("vb224_controls_dinov2_g_dp.json") or {}).get("E4_dp"):  # third review: clipping norm per party
-    Eg["E4_dp"] = load("vb224_controls_dinov2_g_dp.json")["E4_dp"]
+Eg = load_controls_g(RES)
 Ec = load("vb224_controls_clip_l14.json") or {}
 Eold = load("vb_controls.json") or {}
 pool = load("vb224_pooling.json")
@@ -104,20 +92,7 @@ if _v2:  # revised attacker (second review): shared deconvolutional decoder + li
 elif os.path.exists(os.path.join(RES, "vb224_inversion_examples.npz")):
     _z = np.load(os.path.join(RES, "vb224_inversion_examples.npz"))
     INV_NPZ = {k: _z[k] for k in _z.files}
-he = {}
-for _f in sorted(os.listdir(RES)) if os.path.isdir(RES) else []:
-    if _f.startswith("he_heads") and _f.endswith(".json") and not (_f == "he_heads_ws.json" and os.path.exists(os.path.join(RES, "he_heads_ws_grouped.json"))):
-        _d = load(_f)
-        he.setdefault("he_cost", {}).update(_d.pop("he_cost", {}))
-        for _k, _v in _d.items():  # deep merge: the he_heads_r_* re-runs only add heads (ridge_sel) to existing tasks
-            if isinstance(_v, dict) and isinstance(he.get(_k), dict):
-                for _c, _h in _v.items():
-                    if isinstance(_h, dict) and isinstance(he[_k].get(_c), dict):
-                        he[_k][_c].update(_h)
-                    elif _h or _c not in he[_k]:
-                        he[_k][_c] = _h
-            else:
-                he[_k] = _v
+he = load_he(RES)
 milk = load("milk_heads.json")
 msplit = load("milk_split.json") or {}
 msplit2 = load("milk_split_v2.json") or {}  # third review: frozen bottoms under the split-learning recipe, re-run of LoRA
@@ -126,8 +101,7 @@ ana = load("vb_audit_analysis.json") or {}  # stage 23: sibling subsets, paired 
 clipb = load("vb_split_clipb.json") or {}  # split learning with CLIP-B bottoms on VertiBench
 cls = load("classic.json") or {}
 ws = load("ws_sensors_grouped.json") or load("ws_sensors.json")  # third review: folds grouped by site
-base = {k: load(f"baseline_{k}.json") for k in ["splitnn_all", "splitnn_rgb", "splitnn_rgb_pt", "ssl_all", "ssl_rgb", "nat_all"]}
-K, N_TR = 16, 3142
+base = load_baselines(RES)
 
 # ------------------------------------------------------------------ Table: VertiBench main comparison
 NAME = {"dinov2_g_224": "DINOv2 ViT-g/14", "dinov2_l_224": "DINOv2 ViT-L/14", "dinov2_b_224": "DINOv2 ViT-B/14", "dinov2_s_224": "DINOv2 ViT-S/14",
@@ -158,15 +132,12 @@ for k, bands, lab in (("splitnn_all", 13, "SplitNN, our recipe, scratch"), ("spl
     if b:
         n = b["summary"].get("n", 5)
         rows.append(row(lab + (f", {n} seeds" if n != 5 else ""), bands, size(4 * K * 512 * b["epochs"]), None, np.mean(b["secs_per_seed"]) / 60, b["summary"]))
-N_TR_H, N_VA_H, N_TE = int(N_TR * 0.85), N_TR - int(N_TR * 0.85), 785
 for k, lab in (("clip_b16_lora", "CLIP ViT-B/16 bottoms, LoRA"), ("clip_b16_frozen", "CLIP ViT-B/16 bottoms, frozen")):
     s = clipb.get(k, {})
     if not s.get("summary"):
         continue
     E = s["infos"][0]["epochs"]
-    tr_bytes = np.mean([i["bytes_per_train_sample"] for i in s["infos"]]) * 2 * E * N_TR_H / (2 * E * N_TR_H + E * N_VA_H + N_TE)
-    if k.endswith("frozen"):  # frozen bottoms need no gradients: one augmented upload per epoch
-        tr_bytes /= 2
+    tr_bytes = clipb_train_bytes(s, k.endswith("frozen"))
     gf = cost.get("clip_b16_224", {}).get("flops_per_image")
     rows.append(row(lab + (", 3 seeds" if s["summary"]["n"] == 3 else f", {s['summary']['n']} seed" + ("s" if s["summary"]["n"] > 1 else "")), 3,
                     size(tr_bytes), (3 if "lora" in k else 1) * gf * E / 1e9 if gf else None, np.mean([i["secs"] for i in s["infos"]]) / 60, s["summary"]))
@@ -220,9 +191,8 @@ if maj:
 write("tab_main.tex", "\n".join(rows))
 e5 = (Eg.get("E5_paired") or {}).get("clip_l14_224_vs_dinov2_g_224")
 if e5:
-    macro("pairDiff", f1(e5["diff"]))
-    macro("pairLo", f1(e5["ci95"][0]))
-    macro("pairHi", f1(e5["ci95"][1]))
+    for tag, x in (("Diff", e5["diff"]), ("Lo", e5["ci95"][0]), ("Hi", e5["ci95"][1])):
+        macro(f"pair{tag}", f1(x))
     macro("pairP", f"{e5['mcnemar_p']:.2f}")
 for k, m in (("dinov2_g_224", "G"), ("clip_l14_224", "Clip"), ("clip_b16_224", "ClipB"), ("dinov2_b_224", "DinoB"), ("dinov2_s_224", "DinoS")):
     h = heads224.get(k)
@@ -294,19 +264,19 @@ for ds in ("cifar10", "cifar100"):
 write("tab_classic.tex", "\n".join(rows))
 SUN = {256: (78.2, 80.4), 512: (81.1, 84.1), 1024: (85.3, 86.4), 2048: (86.1, 87.5)}
 rows = []
-for n, (one, few) in SUN.items():
+for (n, (one, few)), tag in zip(SUN.items(), "ABCD"):
     g = cls.get("cifar10", {}).get("dinov2_g", {}).get(f"aligned {n} left/right|mlp2")
     c = cls.get("cifar10", {}).get("clip_l14", {}).get(f"aligned {n} left/right|mlp2")
     rows.append(f"{n} & {one:.1f} & {few:.1f} & {pm(g)} & {pm(c)} \\\\")
     if g:
-        macro(f"sun{ {256: 'A', 512: 'B', 1024: 'C', 2048: 'D'}[n] }".replace(" ", ""), f1(g["acc"]))
+        macro(f"sun{tag}", f1(g["acc"]))
 write("tab_sun.tex", "\n".join(rows))
 for ds in ("cifar10", "cifar100"):
     for e in ("dinov2_g", "clip_l14"):
         for proto, t in (("K=2 top/bottom", "Two"), ("K=4 quadrants", "Four"), ("centralised (full image)", "Cent"), ("solo quadrant", "SoloQ"), ("solo bottom half", "SoloH")):
             s = cls.get(ds, {}).get(e, {}).get(f"{proto}|mlp2")
             if s:
-                macro(f"{ {'cifar10': 'cTen', 'cifar100': 'cHun'}[ds] }{ {'dinov2_g': 'G', 'clip_l14': 'C'}[e] }{t}".replace(" ", ""), f1(s["acc"]))
+                macro(f"{ {'cifar10': 'cTen', 'cifar100': 'cHun'}[ds] }{ {'dinov2_g': 'G', 'clip_l14': 'C'}[e] }{t}", f1(s["acc"]))
 mn = cls.get("modelnet40", {})
 for e, t in (("dinov2_g", "G"), ("clip_l14", "C")):
     for proto, p in (("K=4 (3 views/party, local mean)", "Four"), ("K=12 (1 view/party)", "Twelve"), ("solo 1 view", "Solo")):
@@ -350,7 +320,7 @@ if milk:
     s = milk.get("dinov2_g", {}).get("meta|mlp2|bal")
     if s:
         macro("milkMeta", f1(s["f1"]))
-    macro("milkN", f"{milk['n_lesions']:,}".replace(",", "{,}"))
+    macro("milkN", commas(milk["n_lesions"]))
     cc = milk["class_counts"]
     macro("milkBCC", f1(100 * cc[0] / sum(cc)))
 # MILK10k: how the label owner combines the parties (s17)
@@ -391,20 +361,21 @@ if mr:
         k, lab = r
         rows.append(f"{lab} & " + " & ".join(pm(mr[e].get(k), "f1") for e in EN) + " \\\\")
     rows.append("\\midrule")
+    def late_minus_cat(r, fr):
+        """(late fusion, concat) at a fraction of the training folds ('' = all)."""
+        suffix = f"|{fr}" if fr else ""
+        return r.get("late fusion (fixed 0.5)" + suffix), r.get("concat" + suffix)
+
+    def gap(a, b):
+        return f"{a['f1'] - b['f1']:+.1f}" if a and b else "--"
+
     for fr, lab in (("frac0.25", "25\\,\\%"), ("frac0.5", "50\\,\\%"), ("", "100\\,\\%")):
-        cells = []
-        for e in EN:
-            a = mr[e].get("late fusion (fixed 0.5)" + (f"|{fr}" if fr else ""))
-            b = mr[e].get("concat" + (f"|{fr}" if fr else ""))
-            cells.append(f"{a['f1'] - b['f1']:+.1f}" if a and b else "--")
+        cells = [gap(*late_minus_cat(mr[e], fr)) for e in EN]
         rows.append(f"late $-$ concat, {lab} of the training folds & " + " & ".join(cells) + " \\\\")
     rows.append("\\midrule")
     for sel, lab, ck in (("wloss", "stopping on the class-weighted val.\\ loss", "concat|stop wloss"), ("f1", "stopping on the val.\\ macro F1", "concat|stop f1"),
                          ("f1", "\\quad the same, concat with weight decay $10^{-3}$", "concat + weight decay 1e-3|stop f1")):
-        cells = []
-        for e in EN:
-            a, b = mr[e].get(f"late fusion (fixed 0.5)|stop {sel}"), mr[e].get(ck)
-            cells.append(f"{a['f1'] - b['f1']:+.1f}" if a and b else "--")
+        cells = [gap(mr[e].get(f"late fusion (fixed 0.5)|stop {sel}"), mr[e].get(ck)) for e in EN]
         rows.append(f"{'late $-$ concat, ' if 'quad' not in lab else ''}{lab} & " + " & ".join(cells) + " \\\\")
     write("tab_milkreg.tex", "\n".join(rows))
     # same early-stopping rule for both heads, over the four encoders that were re-run (s19 PE_REG_EXTRA)
@@ -426,15 +397,14 @@ if mr:
                        ("concat|views mean", "CatViews"), ("concat|views sampled (x8 upload)", "CatSampled"), ("late fusion (fixed 0.5)|views mean", "LateViews"),
                        ("derm|views mean", "DermViews"), ("clin|views mean", "ClinViews")):
             if k in r:
-                macro(f"mr{t}{k and tag}", f1(r[k]["f1"]))
+                macro(f"mr{t}{tag}", f1(r[k]["f1"]))
         for fr, tag in (("frac0.25", "Q"), ("frac0.5", "H"), ("", "F")):
-            a = r.get("late fusion (fixed 0.5)" + (f"|{fr}" if fr else ""))
-            b = r.get("concat" + (f"|{fr}" if fr else ""))
+            a, b = late_minus_cat(r, fr)
             if a and b:
-                macro(f"mr{t}Gap{tag}", f"{a['f1'] - b['f1']:+.1f}")
+                macro(f"mr{t}Gap{tag}", gap(a, b))
 
 for enc, t in (("dinov2_g", "G"), ("clip_l14", "C"), ("monet", "M")):
-    r = (load("milk_reg.json") or {}).get(enc, {})
+    r = (mr or {}).get(enc, {})
     a, b = r.get("late fusion (fixed 0.5)"), r.get("concat")
     if a and b and "f1s" in a and "f1s" in b:
         x = np.array(a["f1s"]) - np.array(b["f1s"])
@@ -453,8 +423,7 @@ if msplit or milk:
             s = msplit.get(k)
             if not s:
                 continue
-            E = s["epochs"]  # training passes only (activations up, gradients down), as in Table 1: 3,144 training,
-            up = s["bytes_per_train_sample"] * 2 * E * 3144 / (2 * E * 3144 + E * 1048 + 1048)  # 1,048 val. and test lesions
+            up = milk_train_bytes(s)
             rows.append(f"{lab} & split, {s['epochs']} ep. & {s['trainable_params'] / 1e6:.1f}\\,M & {size(up)} & {np.mean(s['secs_per_fold']) / 60:.1f} & {pm(s, 'f1')} & {pm(s, 'bacc')} & {pm(s)} \\\\")
             macro(f"fzMin{k}", f"{np.mean(s['secs_per_fold']) / 60:.1f}")
             macro(f"fzUp{k}", size(up))
@@ -473,7 +442,7 @@ if msplit or milk:
             macro(f"fz{k.replace('_', '').replace('16', 'Sixteen').replace('14', 'Fourteen')}", f1(s["f1"]))
     rows.append("\\midrule")
     for k, lab, d in (("dinov2_b", "DINOv2-B", 768), ("clip_b16", "CLIP-B", 768), ("dinov2_g", "DINOv2-g", 1536)):
-        mrg = (load("milk_reg.json") or {}).get(k, {}).get("late fusion (fixed 0.5)|views mean")
+        mrg = (mr or {}).get(k, {}).get("late fusion (fixed 0.5)|views mean")
         if not mrg:
             continue
         hp2 = 2 * (d * 1000 + 1000 + 2 * 1000 + 1000 * 7 + 7) / 1e6  # one MLP head per party
@@ -488,26 +457,22 @@ if msplit or milk:
             macro(f"fzGapViews{t}", f1(lo["f1"] - mrg["f1"]))
             macro(f"fzViews{t}", f1(mrg["f1"]))
     # LoRA split learning (DINOv2-B) against the best one-upload point (DINOv2-g, 8 views, late fusion), paired by fold
-    lo, best = msplit.get("dinov2_b_lora"), (load("milk_reg.json") or {}).get("dinov2_g", {}).get("late fusion (fixed 0.5)|views mean")
+    lo, best = msplit.get("dinov2_b_lora"), (mr or {}).get("dinov2_g", {}).get("late fusion (fixed 0.5)|views mean")
     if lo and best and len(lo.get("f1s", [])) == len(best.get("f1s", [])) > 1:
         d = np.array(lo["f1s"]) - np.array(best["f1s"])
         macro("fzLoraOverBest", f1(d.mean()))
         macro("fzLoraOverBestSd", f1(d.std(ddof=1)))
         macro("fzLoraOverBestWins", str(int((d > 0).sum())))
-        # test/training ratio 1/3 (one test, one validation, three training folds): corrected resampled t-test (Nadeau & Bengio, 2003)
-        from scipy import stats
-        k = len(d)
-        se = d.std(ddof=1) * np.sqrt(1 / k + 1 / (k - 2))  # n_test/n_train = 1/(k-2): one test, one validation, k-2 training folds
-        h = stats.t.ppf(0.975, k - 1) * se
-        macro("fzLoraOverBestNBp", f"{2 * stats.t.sf(abs(d.mean()) / se, k - 1):.2f}")
-        macro("fzLoraOverBestNBLo", f1(d.mean() - h))
-        macro("fzLoraOverBestNBHi", f1(d.mean() + h))
+        t = nb_test(d)  # test/training ratio 1/3: corrected resampled t-test (Nadeau & Bengio, 2003)
+        macro("fzLoraOverBestNBp", f"{t['p']:.2f}")
+        macro("fzLoraOverBestNBLo", f1(t["ci95"][0]))
+        macro("fzLoraOverBestNBHi", f1(t["ci95"][1]))
     write("tab_freeze.tex", "\n".join(rows))
 
 # ------------------------------------------------------------------ WorldStrat: sensors, labels, resolution
 if ws:
-    TASKS = [("ipcc", "IPCC land cover (7)"), ("smod", "degree of urbanisation (8)"), ("lccs", "LCCS land cover (18)")]
     FTASKS = [("ipcc", "IPCC land cover (7 classes)"), ("lccs", "LCCS land cover (18 classes)"), ("smod", "degree of urbanisation (8 classes)")]
+    COLS = ("ipcc", "smod", "lccs")  # column order of tab_ws
     GS = ["1.5m", "3m", "6m", "10m"]
     gx = [1.5, 3, 6, 10]
     fig, axs = plt.subplots(1, 3, figsize=(6.8, 2.35), sharex=True)
@@ -541,14 +506,15 @@ if ws:
             ("SPOT CLIP-L + S2 CLIP-L", "A + B, CLIP-L")]
     rows = []
     for c, lab in WCFG:
-        cells = [pm(ws.get(t, {}).get(c + "|mlp2"), "f1") for t, _ in TASKS]
+        cells = [pm(ws.get(t, {}).get(c + "|mlp2"), "f1") for t in COLS]
         if all(x == "--" for x in cells):
             continue
         rows.append(f"{lab} & " + " & ".join(cells) + " \\\\")
         if c in ("S2 SSL4EO", "SPOT 10m + S2 MS"):
             rows.append("\\midrule")
     write("tab_ws.tex", "\n".join(r for i, r in enumerate(rows) if not (r == "\\midrule" and i == len(rows) - 1)))
-    for t, tt in (("ipcc", "Ipcc"), ("smod", "Smod"), ("lccs", "Lccs")):
+    for t in COLS:
+        tt = t.capitalize()
         r = ws.get(t, {})
         for c, tc in (("SPOT 1.5m", "Spot"), ("SPOT 10m", "SpotTen"), ("S2 RGB", "Srgb"), ("S2 MS", "Sms"), ("SPOT 1.5m + S2 MS", "Fus"), ("SPOT 1.5m + S2 RGB", "FusRgb"),
                        ("SPOT 10m + S2 MS", "FusTen"), ("SPOT 6m + S2 MS", "FusSix"), ("SPOT 6m", "SpotSix"), ("S2 SSL4EO", "Sssl"),
@@ -560,15 +526,15 @@ if ws:
             ka, kb = f"SPOT {g} + S2 MS|mlp2", f"SPOT {g}|mlp2"
             if ka in r and kb in r:
                 x = np.array(r[ka]["f1s"]) - np.array(r[kb]["f1s"])
-                macro(f"wg{tt}{gt}", ("+" if x.mean() >= 0 else "$-$") + f"{abs(x.mean()):.1f}")
+                macro(f"wg{tt}{gt}", signed(x.mean()))
                 macro(f"wg{tt}{gt}W", f"{int((x > 0).sum())}/{len(x)}")
         if "counts" in r:
-            macro(f"ws{tt}N", f"{sum(r['counts']):,}".replace(",", "{,}"))
+            macro(f"ws{tt}N", commas(sum(r["counts"])))
 
 # ------------------------------------------------------------------ WorldStrat: making the second party help (s16)
 wf = load("ws_fusion_grouped.json") or load("ws_fusion.json")
 if wf:
-    FT = [("ipcc", "IPCC"), ("lccs", "LCCS"), ("smod", "SMOD")]
+    FT = ("ipcc", "lccs", "smod")
     FR = [("SPOT|mlp2", "SPOT, full area", "--"), ("SPOT tiles mean|mlp2", "SPOT, mean of 16 tiles at full resolution", "--"),
           ("SPOT centre1k|mlp2", "SPOT, centre 1\\,km", "--"), ("SPOT centre|mlp2", "SPOT, centre 336\\,m", "--"),
           ("SPOT full+centre|mlp2", "SPOT, full area and centre 336\\,m", "--"), None,
@@ -589,12 +555,13 @@ if wf:
                 rows.append("\\midrule")
             continue
         key, lab, up = r
-        cells = [pm(wf.get(t, {}).get(key), "f1") for t, _ in FT]
+        cells = [pm(wf.get(t, {}).get(key), "f1") for t in FT]
         if all(c == "--" for c in cells):
             continue
         rows.append(f"{lab} & {up} & " + " & ".join(cells) + " \\\\")
     write("tab_wsfusion.tex", "\n".join(rows))
-    for t, tt in FT:
+    for t in FT:
+        tt = t.capitalize()
         r = wf.get(t, {})
         for key, tag in (("SPOT|mlp2", "Spot"), ("SPOT + S2 mean|concat", "Cat"), ("SPOT + S2 clear-mean|concat", "CatClear"), ("SPOT + S2 mean+std|concat", "CatStd"),
                          ("SPOT + S2 clear-mean|late fusion", "Late"), ("SPOT + S2 clear-mean|branch aux md0.3", "Branch"), ("SPOT + S2 set16|set attn", "Set"),
@@ -605,10 +572,10 @@ if wf:
                          ("SPOT 3 scales + S2 3 scales clear-mean|late fusion", "MSLate"), ("SPOT 3 scales + S2 3 scales clear-mean|branch aux md0.3", "MSBranch")):
             s = r.get(key)
             if s:
-                macro(f"wf{tt.capitalize()}{tag}", f1(s["f1"]))
+                macro(f"wf{tt}{tag}", f1(s["f1"]))
         best = max(((k, v["f1"]) for k, v in r.items() if isinstance(v, dict) and "f1" in v and "+" in k), key=lambda kv: kv[1], default=None)
         if best:
-            macro(f"wf{tt.capitalize()}BestFus", f1(best[1]))
+            macro(f"wf{tt}BestFus", f1(best[1]))
         for tag, (ka, kb) in {"FusCat": ("SPOT + S2 mean|concat", "SPOT|mlp2"), "LateCat": ("SPOT + S2 clear-mean|late fusion", "SPOT + S2 clear-mean|concat"),
                               "SetCat": ("SPOT + S2 set16|set attn", "SPOT + S2 mean|concat"), "StdSolo": ("S2 mean+std|mlp2", "S2 mean|mlp2"),
                               "StdFus": ("SPOT + S2 mean+std|concat", "S2 mean+std|mlp2"), "Centre": ("SPOT|mlp2", "SPOT centre|mlp2"),
@@ -620,20 +587,17 @@ if wf:
                               "TilesFus": ("SPOT tiles mean + S2 clear-mean|concat", "SPOT tiles mean|mlp2")}.items():
             if ka in r and kb in r:
                 x = np.array(r[ka]["f1s"]) - np.array(r[kb]["f1s"])
-                macro(f"wp{tt.capitalize()}{tag}", ("+" if x.mean() >= 0 else "$-$") + f"{abs(x.mean()):.1f}")
-                macro(f"wp{tt.capitalize()}{tag}W", f"{int((x > 0).sum())}/{len(x)}")
-        if "S2 mean+std|mlp2" in r:
-            macro(f"wf{tt.capitalize()}SolStd", f1(r["S2 mean+std|mlp2"]["f1"]))
-        if "SPOT tiles mean|mlp2" in r:
-            macro(f"wf{tt.capitalize()}SpotTiles", f1(r["SPOT tiles mean|mlp2"]["f1"]))
-        if "SPOT centre1k|mlp2" in r:
-            macro(f"wf{tt.capitalize()}SpotCk", f1(r["SPOT centre1k|mlp2"]["f1"]))
+                macro(f"wp{tt}{tag}", signed(x.mean()))
+                macro(f"wp{tt}{tag}W", f"{int((x > 0).sum())}/{len(x)}")
+        for key, tag in (("S2 mean+std|mlp2", "SolStd"), ("SPOT tiles mean|mlp2", "SpotTiles"), ("SPOT centre1k|mlp2", "SpotCk")):
+            if key in r:
+                macro(f"wf{tt}{tag}", f1(r[key]["f1"]))
         for dk, dt in (("diag SPOT vs S2 clear-mean", ""), ("diag SPOT 3 scales vs S2 3 scales clear-mean", "MS")):
             d = r.get(dk)
             if not d:
                 continue
             for k2, tag in (("err_a", "ErrA"), ("err_b", "ErrB"), ("both_wrong", "Both"), ("oracle_acc", "Oracle"), ("both_wrong_if_independent", "Indep")):
-                macro(f"wf{tt.capitalize()}{dt}{tag}", f1(d[k2]))
+                macro(f"wf{tt}{dt}{tag}", f1(d[k2]))
 
 # ------------------------------------------------------------------ compression (Pareto, validation-selected points) at 224 px
 par = Eg.get("E7_pareto_val") if isinstance(Eg.get("E7_pareto_val"), list) else None
@@ -648,10 +612,8 @@ if par:
             if bits == 16:
                 for p in pts:
                     ax.annotate(f"{p[3]}", (p[0], p[1]), fontsize=5, xytext=(0, 4), textcoords="offset points", ha="center", color=C["blue"])
-    refs = [(81.17, "SplitNN, published (13 bands)", "--")]
-    for yv, lab, ls in refs:
-        ax.axhline(yv, color=C["grey"], ls=ls, lw=0.8)
-        ax.text(1.2 * min(p["bytes_per_sample"] for p in par), yv + 0.12, lab, fontsize=5.5, color=C["grey"])
+    ax.axhline(81.17, color=C["grey"], ls="--", lw=0.8)
+    ax.text(1.2 * min(p["bytes_per_sample"] for p in par), 81.17 + 0.12, "SplitNN, published (13 bands)", fontsize=5.5, color=C["grey"])
     budgets = [256, 512, 2048, 16 * D * 2]
     sel = {}
     for B in budgets:
@@ -711,14 +673,14 @@ if isinstance(e3, dict):
         if pts:
             axs[1].errorbar([p[0] for p in pts], [p[1] for p in pts], yerr=[p[2] for p in pts], marker="D", ms=2.5, capsize=1.5, color=C["blue"], lw=1.2, label="mean-pooling head (no imputation)")
             for m, a, _ in pts:
-                macro(f"poolMiss{ {0: 'None', 4: 'Four', 8: 'Eight', 12: 'Twelve', 15: 'Fifteen'}[m] }".replace(" ", ""), f1(a))
+                macro(f"poolMiss{ {0: 'None', 4: 'Four', 8: 'Eight', 12: 'Twelve', 15: 'Fifteen'}[m] }", f1(a))
     axs[1].set_xlabel("parties missing at inference (of 16)")
     axs[1].legend(frameon=False, fontsize=5, loc="lower left")
     fig.tight_layout()
     fig.savefig(os.path.join(OUT, "fig_parties.pdf"))
     plt.close(fig)
     for s in e3["subsets"]:
-        macro(f"partiesK{ {1: 'One', 2: 'Two', 4: 'Four', 8: 'Eight', 16: 'All'}[s['k']] }".replace(" ", ""), f1(s["acc"]))
+        macro(f"partiesK{ {1: 'One', 2: 'Two', 4: 'Four', 8: 'Eight', 16: 'All'}[s['k']] }", f1(s["acc"]))
     solo = [s["acc"] for s in e3["solo"]]
     macro("soloMean", f1(np.mean(solo)))
     macro("soloMin", f1(min(solo)))
@@ -825,7 +787,7 @@ if inv and "single" in inv:
             macro("invColourReidLoc", f1(mo["reid_loc"]["top1"]))
             macro("invColourReidLocTen", f1(mo["reid_loc"]["top10"]))
             macro("invColourTrainMse", f"{mo['train_mse']:.4f}")
-            macro("invNLoc", f"{mo['reid_loc']['n_locations']:,}".replace(",", "{,}"))
+            macro("invNLoc", commas(mo["reid_loc"]["n_locations"]))
             macro("invChanceLoc", f"{100 / mo['reid_loc']['n_locations']:.2f}")
             macro("invChanceLocTen", f"{1000 / mo['reid_loc']['n_locations']:.1f}")
             macro("invEpochs", str(inv["epochs"]))
@@ -882,7 +844,7 @@ if v:
     gi_macros("Vb", v.get("paper upload"))
     gi_macros("VbClip", v.get("CLIP preprocessing"))
     macro("giVbN", str(v["n_attacked"]))
-    macro("giVbNTest", f"{v['n_test']:,}".replace(",", "{,}"))
+    macro("giVbNTest", commas(v["n_test"]))
     macro("giVbChance", f"{100 / v['n_test']:.2f}")
     macro("giVbChanceTen", f"{1000 / v['n_test']:.1f}")
     macro("giVbCheck", f"{v.get('check_cos_pooled', float('nan')):.3f}")
@@ -905,7 +867,7 @@ for kind, tag in (("clin", "Clin"), ("derm", "Derm")):
         macro(f"giMilk{tag}RealFone", f1(o["real_label_inference"]["recon"]["f1"]))
         macro(f"giMilk{tag}RealAcc", f1(o["real_label_inference"]["recon"]["acc"]))
     macro("giMilkN", str(o["n_attacked"]))
-    macro("giMilkNGal", f"{o['n_gallery']:,}".replace(",", "{,}"))
+    macro("giMilkNGal", commas(o["n_gallery"]))
     macro("giMilkChance", f"{100 / o['n_gallery']:.2f}")
     if "check_cos_pooled" in o:
         macro("giMilkCheck", f"{o['check_cos_pooled']:.3f}")
@@ -994,10 +956,10 @@ if gf:
     if "nearest public image" in gf:
         macro("giftNnLabMatch", f1(gf["nearest public image"]["label_match"]))
     ft = gf.get("finetune", {})
-    macro("giftPairs", f"{gf['n_public_images']:,}".replace(",", "{,}"))
-    macro("giftLocs", f"{gf['n_public_images'] // 16:,}".replace(",", "{,}"))
+    macro("giftPairs", commas(gf["n_public_images"]))
+    macro("giftLocs", commas(gf["n_public_images"] // 16))
     macro("giftEncMin", f"{gf['encode_minutes']:.0f}")
-    macro("giftSteps", f"{ft.get('steps', 0):,}".replace(",", "{,}"))
+    macro("giftSteps", commas(ft.get("steps", 0)))
     macro("giftMinutes", f"{ft.get('minutes', 0):.0f}")
     macro("giftSize", str(gf["size"]))
     macro("giftNBest", str(gf["n_best"]))
@@ -1068,7 +1030,7 @@ for key, tag in (("milk10k/dinov2_g/pca64", "Milk"), ("vertibench/dinov2_g_224/p
         macro(f"hc{tag}ServerH", f"{c['extrapolated_secs_server'] / 3600:.1f}")
         macro(f"hc{tag}Expand", f"{c['upload_bytes_per_party'] / c['plain_fp16_bytes_per_party']:.0f}")
         macro(f"hc{tag}Agg", size(c["aggregate_bytes_round_trip"]))
-        macro(f"hc{tag}N", f"{c['N']:,}".replace(",", "{,}"))
+        macro(f"hc{tag}N", commas(c["N"]))
         if tag == "Milk":  # class-weighted ridge: every party also computes its own weighted Gram block, X_k^T diag(Enc w) X_k,
             # with d(d+1)/2 ciphertext-plaintext inner products, and uploads its weighted columns too (twice the upload)
             K, d0, tp, tc = c["parties"], c["d_per_party"], c["secs_ptct_inner_product"], c["secs_ctct_inner_product"]
@@ -1083,7 +1045,7 @@ for key, tag in (("milk10k/dinov2_g/pca64", "Milk"), ("vertibench/dinov2_g_224/p
 # ------------------------------------------------------------------ third review: audit of the VertiBench split and of the comparisons
 if ana.get("mapping"):
     mp, sb = ana["mapping"], ana["sibling"]
-    macro("auMapTrain", f"{mp['train_unique']:,}".replace(",", "{,}"))
+    macro("auMapTrain", commas(mp["train_unique"]))
     macro("auMapTest", str(mp["test_unique"]))
     macro("auMapOverlap", str(mp["train_test_same_area"]))
     macro("auScore", f"{mp['score_p5']:.3f}")
@@ -1111,8 +1073,7 @@ for k, t in AU.items():
                 macro(f"pairSn{t}{tag}Diff", f1(p[sub]["diff"]))
                 macro(f"pairSn{t}{tag}Lo", f1(p[sub]["lo"]))
                 macro(f"pairSn{t}{tag}Hi", f1(p[sub]["hi"]))
-                pv = p[sub]["mcnemar_p"]
-                macro(f"pairSn{t}{tag}P", f"{{=}}{pv:.3f}" if pv >= 0.001 else "{<}0.001")
+                macro(f"pairSn{t}{tag}P", p_value(p[sub]["mcnemar_p"]))
 # paired tests compare 3-seed ensembles (seed-averaged probabilities), the tables report means over seeds: give both,
 # plus the direct LoRA split learning vs one-shot CLIP-B head comparison (same backbone, same seeds)
 _pf = {k: os.path.join(RES, f) for k, f in (("fr", "vb_frozen_probs.npz"), ("sp", "vb_split_clipb_probs.npz"), ("sn", "vb_repro_splitresnet_preds_probs.npz"))}
@@ -1135,7 +1096,7 @@ if all(os.path.exists(f) for f in _pf.values()):
     macro("pairLoraHeadDiff", f1(_q["diff"]))
     macro("pairLoraHeadLo", f1(_q["lo"]))
     macro("pairLoraHeadHi", f1(_q["hi"]))
-    macro("pairLoraHeadP", f"{{=}}{_q['mcnemar_p']:.3f}" if _q["mcnemar_p"] >= 0.001 else "{<}0.001")
+    macro("pairLoraHeadP", p_value(_q["mcnemar_p"]))
     # seed by seed (seed i of LoRA against seed i of the other method): ensembles favour the unstable method
     _acc = {t: (P[:3].argmax(2) == _y[None]).mean(1) * 100 for t, P in _P.items()}
     for t in ("ClipB", "Sn"):
@@ -1164,7 +1125,7 @@ if aud.get("nnpublic"):
     macro("nnPubAuditAll", f1(aud["nnpublic"]["label_match_all"]))
 lk = aud.get("linkage")
 if lk:
-    macro("lkN", f"{lk['n_images']:,}".replace(",", "{,}"))
+    macro("lkN", commas(lk["n_images"]))
     macro("lkDup", str(lk["duplicate_uploads"]))
     for k, t in (("same preprocessing", "Same"), ("bicubic resize", "Bicubic"), ("8-bit resized image", "Eightbit"), ("CLIP preprocessing", "Clip")):
         if k in lk:
@@ -1208,7 +1169,5 @@ for t in ("tab_main", "tab_encoders", "tab_combo_enc", "tab_classic", "tab_sun",
         write(t + ".tex", "\\multicolumn{2}{@{}l}{(pending)}\\\\")
 
 # ------------------------------------------------------------------ macros
-with open(os.path.join(OUT, "macros.tex"), "w") as f:
-    for k, v in sorted(MACROS.items()):
-        f.write(f"\\newcommand{{\\{k}}}{{{v}}}\n")
+write_macros(os.path.join(OUT, "macros.tex"), MACROS)
 print(len(MACROS), "macros")

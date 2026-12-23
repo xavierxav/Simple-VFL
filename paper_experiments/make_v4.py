@@ -6,20 +6,25 @@ prints as a bold '??', so the paper compiles while runs are pending.
   python make_v4.py   -> paper/src/gen/macros_v4.tex (prefixes sf, sx, md, rd, wp)
 """
 
-import json
 import os
+import re
+
 import numpy as np
+from make_common import write_macros
+from make_common import load as load_from
+from pe_utils import nb_test
+from s26_vb_sitefolds import GRID  # PCA-k x bits candidates within 2 KiB for the 16 parties
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RES = os.path.join(HERE, "..", "paper_results")
 OUT = os.path.join(HERE, "..", "paper", "src", "gen")
 MAC = {}
 PENDING = r"\textbf{??}"
+os.makedirs(OUT, exist_ok=True)
 
 
 def load(name):
-    p = os.path.join(RES, name)
-    return json.load(open(p)) if os.path.exists(p) else None
+    return load_from(RES, name)
 
 
 def macro(name, value, fmt="{:.1f}"):
@@ -34,6 +39,13 @@ def get(d, *keys):
     return d
 
 
+def macro_ci(name, d, key):
+    """<name>Lo and <name>Hi: the bounds of the interval d[key]."""
+    lo, hi = get(d, key) or [None, None]
+    macro(f"{name}Lo", lo)
+    macro(f"{name}Hi", hi)
+
+
 # ---------------------------------------------------------------- VertiBench, site-grouped folds (stage 26)
 sa = load("vb_site_analysis.json")
 macro("sfSnAcc", get(sa, "splitnn", "oof_acc"))
@@ -44,32 +56,21 @@ for tag, key in (("Prim", "dinov2_g_pca16_2bit"), ("Twok", "nested_2048"), ("Cli
     r = get(sa, key)
     macro(f"sf{tag}Acc", get(r, "oof_acc"))
     macro(f"sf{tag}Delta", get(r, "delta_acc"))
-    ci = get(r, "delta_acc_ci95") or [None, None]
-    macro(f"sf{tag}Lo", ci[0])
-    macro(f"sf{tag}Hi", ci[1])
+    macro_ci(f"sf{tag}", r, "delta_acc_ci95")
     macro(f"sf{tag}FOne", get(r, "oof_f1_mean_seeds"))
     macro(f"sf{tag}DeltaFOne", get(r, "delta_f1"))
-    ci = get(r, "delta_f1_ci95") or [None, None]
-    macro(f"sf{tag}FOneLo", ci[0])
-    macro(f"sf{tag}FOneHi", ci[1])
+    macro_ci(f"sf{tag}FOne", r, "delta_f1_ci95")
 
 macro("sfTwokFixAcc", get(sa, "dinov2_g_pca256_4bit", "oof_acc"))  # 2 KiB configuration fixed on the official split
 macro("sfNUnmatched", get(sa, "n_unmatched"), "{:d}")
 mo = get(sa, "clip_l14_full", "matched_only")  # areas with a confident WorldStrat match only
 macro("sfClipMatchDelta", get(mo, "delta_acc"))
-macro("sfClipMatchLo", (get(mo, "delta_acc_ci95") or [None, None])[0])
-macro("sfClipMatchHi", (get(mo, "delta_acc_ci95") or [None, None])[1])
-import sys  # noqa: E402
-
-sys.path.insert(0, HERE)
-from s26_vb_sitefolds import GRID  # noqa: E402  (PCA-k x bits candidates within 2 KiB for the 16 parties)
+macro_ci("sfClipMatch", mo, "delta_acc_ci95")
 
 macro("sfGridTwokN", len(GRID), "{:d}")
 macro("sfGridTwokKiB", sum(16 * d * b / 8 for d, b in GRID) / 1024)
 ng = None
 try:  # chance of top-10 re-identification among the MILK10k gallery (stage-21 macros)
-    import re
-
     txt = open(os.path.join(OUT, "macros.tex")).read()
     ng = int(re.search(r"\\giMilkNGal\}\{([0-9{},]+)\}", txt).group(1).replace("{,}", "").replace(",", ""))
 except (OSError, AttributeError, ValueError):
@@ -84,18 +85,14 @@ for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("Lg
     r = get(sx, key)
     macro(f"sx{tag}Acc", get(r, "oof_acc"))
     macro(f"sx{tag}Delta", get(r, "delta_acc"))
-    ci = get(r, "delta_acc_ci95") or [None, None]
-    macro(f"sx{tag}Lo", ci[0])
-    macro(f"sx{tag}Hi", ci[1])
+    macro_ci(f"sx{tag}", r, "delta_acc_ci95")
     vu = get(r, "vs_clip_l14_upload")  # split learning against one upload of CLIP-L features, same folds
     if tag in ("Lora", "Rin", "LoraL", "LoraLr"):
         macro(f"sx{tag}VsUp", get(vu, "delta_acc"))
         macro(f"sx{tag}VsUpAbs", abs(get(vu, "delta_acc")) if get(vu, "delta_acc") is not None else None)
-        macro(f"sx{tag}VsUpLo", (get(vu, "delta_acc_ci95") or [None, None])[0])
-        macro(f"sx{tag}VsUpHi", (get(vu, "delta_acc_ci95") or [None, None])[1])
+        macro_ci(f"sx{tag}VsUp", vu, "delta_acc_ci95")
         macro(f"sx{tag}VsUpFOne", get(vu, "delta_f1"))
-        macro(f"sx{tag}VsUpFOneLo", (get(vu, "delta_f1_ci95") or [None, None])[0])
-        macro(f"sx{tag}VsUpFOneHi", (get(vu, "delta_f1_ci95") or [None, None])[1])
+        macro_ci(f"sx{tag}VsUpFOne", vu, "delta_f1_ci95")
 
 for tag, key in (("LgClip", "logits_clip_l14"), ("LgG", "logits_dinov2_g"), ("LgB", "logits_clip_b16")):
     macro(f"sx{tag}Msgs", get(sx, "costs", key, "messages_mean"), "{:.0f}")
@@ -127,7 +124,7 @@ for suf, tag in (("", "Les"), ("_demo", "")):
     sp = load(f"milk_split{suf}.json")
     macro(f"mdSplitRin{tag}FOne", get(sp, "resnet18_in", "f1"))
     macro(f"mdSplitR{tag}FOne", get(sp, "resnet18", "f1"))
-mdl, mdd = load("milk_rounds_analysis.json"), md
+
 # MILK10k logit heads against one upload of the same encoder's features with the concatenation head (milk_frontier.json)
 mf = load("milk_frontier.json") or {}
 lg = {e: v["heads"] for e, v in mf.items() if isinstance(v, dict) and any(k.startswith("clin+derm|logits") for k in v.get("heads", {}))}
@@ -136,7 +133,7 @@ if lg:
     macro("mkLogitSameEncUpload", get(lg[be], "clin+derm|mlp2|bal", "f1"))
 else:
     macro("mkLogitSameEncUpload", None)
-macro("mdSplitLesFOne", get(mdl, "split", "final_f1"))
+macro("mdSplitLesFOne", get(rd, "split", "final_f1"))
 for one, tag in (("derm", "Derm"), ("clin", "Clin")):  # one image party adapting its encoder alone (no federation), lesion folds
     r = get(rd, f"split_{one}_only")
     macro(f"rdSplit{tag}OnlyFOne", get(r, "final_f1"))
@@ -146,11 +143,8 @@ for one, tag in (("derm", "Derm"), ("clin", "Clin")):  # one image party adaptin
 
 
 def nb_p(d):
-    """Corrected resampled t-test (Nadeau & Bengio, 2003) for k-fold differences: test/training ratio 1/(k-2) (one test, one validation, k-2 training folds)."""
-    from scipy import stats
-    k = len(d)
-    se = np.std(d, ddof=1) * np.sqrt(1 / k + 1 / (k - 2))  # n_test/n_train = 1/(k-2)
-    return float(2 * stats.t.sf(abs(np.mean(d)) / se, k - 1))
+    """p of the corrected resampled t-test (pe_utils.nb_test) on k-fold differences."""
+    return nb_test(d)["p"]
 
 
 # dermoscopy alone with LoRA against the best two-party upload (DINOv2-g, 8 views, late fusion), paired by lesion fold
@@ -187,26 +181,18 @@ for tag, key in WS.items():
     macro(f"wp{tag}Acc", get(wp, "scores", key, "acc"))
     c = get(wp, "vs_splitnn_vb", key)
     macro(f"wp{tag}DFOne", get(c, "d_f1"))
-    ci = get(c, "d_f1_ci") or [None, None]
-    macro(f"wp{tag}DFOneLo", ci[0])
-    macro(f"wp{tag}DFOneHi", ci[1])
+    macro_ci(f"wp{tag}DFOne", c, "d_f1_ci")
     macro(f"wp{tag}DAcc", get(c, "d_acc"))
-    ca = get(c, "d_acc_ci") or [None, None]
-    macro(f"wp{tag}DAccLo", ca[0])
-    macro(f"wp{tag}DAccHi", ca[1])
+    macro_ci(f"wp{tag}DAcc", c, "d_acc_ci")
 wo = load("ws_par_onepass.json")
 macro("wpClipLFOneFoldMean", get(wo, "clip_l14|spot+s2", "f1"))  # mean over folds (the scores above pool the out-of-fold predictions)
 for tag, key in (("Lora", "split_clipb_lora"), ("SplitVb", "split_vb"), ("Logits", "onepass_clip_l14|logits"), ("LoraL", "split_clipl_lora")):  # vs one upload of CLIP-L
     c = get(wp, "vs_clip_l14_upload", key)
     macro(f"wp{tag}VsUpFOne", get(c, "d_f1"))
     macro(f"wp{tag}VsUpFOneAbs", abs(c["d_f1"]) if c else None)
-    ci = get(c, "d_f1_ci") or [None, None]
-    macro(f"wp{tag}VsUpFOneLo", ci[0])
-    macro(f"wp{tag}VsUpFOneHi", ci[1])
+    macro_ci(f"wp{tag}VsUpFOne", c, "d_f1_ci")
     macro(f"wp{tag}VsUpAcc", get(c, "d_acc"))
-    ca = get(c, "d_acc_ci") or [None, None]
-    macro(f"wp{tag}VsUpAccLo", ca[0])
-    macro(f"wp{tag}VsUpAccHi", ca[1])
+    macro_ci(f"wp{tag}VsUpAcc", c, "d_acc_ci")
 macro("wpNAreas", get(wp, "n_areas"), "{:,}")
 macro("wpNSites", get(wp, "n_sites"), "{:,}")
 for tag, rec in (("SplitVb", "vb"), ("SplitRin", "r18in"), ("SplitR", "r18"), ("Lora", "clipb_lora")):  # costs, mean over folds
@@ -247,7 +233,7 @@ for r in ROWS:
         lines.append(" & ".join([r[0], r[1], r[2], cell(r[3]), cell(r[4]), cell(r[5])]) + "\\\\")
 with open(os.path.join(OUT, "tab_samefolds.tex"), "w") as f:
     f.write("\n".join(lines) + "\n")
-mk = json.load(open(os.path.join(RES, "milk_split.json"))) if os.path.exists(os.path.join(RES, "milk_split.json")) else {}
+mk = load("milk_split.json") or {}
 macro("mkSplitRFOne", get(mk, "resnet18", "f1"))
 mfo = load("milk_fedonce.json")  # stage 11 fedonce, lesion folds
 macro("mkNatFOne", get(mfo, "nat", "f1"))
@@ -256,7 +242,7 @@ macro("mkSixtyFourFOne", get(load("milk_frontier.json"), "dinov2_g", "E7_selecte
 
 # ---------------------------------------------------------------- fold-level tests (fold_level_tests.py; Table tab:foldlevel)
 FL = load("fold_level_tests.json")
-FLROWS = [  # (macro key, benchmark, json path, metric, label, site-bootstrap macros (mean, lo, hi) or None)
+FLROWS = [  # (macro key, benchmark, json path, metric, label, site-bootstrap macros (mean, lo, hi))
     ("VbClipSn", "vb", "upload_clip_l14_vs_splitnn", "acc", "One upload (CLIP-L) $-$ SplitNN", ("sfClipDelta", "sfClipLo", "sfClipHi")),
     ("VbPrimSn", "vb", "upload_64B_vs_splitnn", "acc", "64-byte upload $-$ SplitNN", ("sfPrimDelta", "sfPrimLo", "sfPrimHi")),
     ("VbLoraLUp", "vb", "lora_l14_vs_upload_clip_l14", "acc", "CLIP-L LoRA split $-$ one upload (CLIP-L)", ("sxLoraLVsUp", "sxLoraLVsUpLo", "sxLoraLVsUpHi")),
@@ -269,14 +255,13 @@ FLROWS = [  # (macro key, benchmark, json path, metric, label, site-bootstrap ma
 fl_lines = []
 for key, b, path, met, label, site in FLROWS:
     r = get(FL, b, path, met)
-    for suf, v in (("", get(r, "mean")), ("Lo", r["ci95"][0] if r else None), ("Hi", r["ci95"][1] if r else None)):
-        macro(f"fl{key}{suf}", v)
+    macro(f"fl{key}", get(r, "mean"))
+    macro_ci(f"fl{key}", r, "ci95")
     macro(f"fl{key}P", get(r, "p"), "{:.2f}" if r and r["p"] >= 0.01 else "{:.3f}")
     macro(f"fl{key}Wins", get(r, "wins"), "{:d}")
     if r is None:
         continue
-    sb = f"${MAC[site[0]] if site[0] in MAC else '\\' + site[0]}$ [${'\\' + site[1]}$, ${'\\' + site[2]}$]" if site else "--"
-    sb = sb.replace("$" + MAC.get(site[0], "") + "$", f"$\\{site[0]}$") if site else sb
+    sb = f"$\\{site[0]}$ [$\\{site[1]}$, $\\{site[2]}$]"
     fl_lines.append(" & ".join([{"vb": "VertiBench", "ws": "WorldStrat"}[b], label, {"acc": "acc.", "f1": "F1"}[met], sb,
                                 f"${r['mean']:.1f}$ [${r['ci95'][0]:.1f}$, ${r['ci95'][1]:.1f}$]", f"{r['p']:.2f}" if r["p"] >= 0.01 else f"{r['p']:.3f}",
                                 f"{r['wins']}/5"]) + "\\\\")
@@ -285,9 +270,5 @@ fl_lines.append(" & ".join(["MILK10k", "DINOv2-B LoRA split $-$ best single-enco
 with open(os.path.join(OUT, "tab_foldlevel.tex"), "w") as f:
     f.write("\n".join(fl_lines) + "\n")
 
-os.makedirs(OUT, exist_ok=True)
-with open(os.path.join(OUT, "macros_v4.tex"), "w") as f:
-    f.write("% generated by paper_experiments/make_v4.py from paper_results/ -- do not edit\n")
-    for k, v in sorted(MAC.items()):
-        f.write(f"\\providecommand{{\\{k}}}{{{v}}}\n")
+write_macros(os.path.join(OUT, "macros_v4.tex"), MAC, "providecommand", "% generated by paper_experiments/make_v4.py from paper_results/ -- do not edit\n")
 print("wrote macros_v4.tex,", len(MAC), "macros,", sum(v == PENDING for v in MAC.values()), "pending")
