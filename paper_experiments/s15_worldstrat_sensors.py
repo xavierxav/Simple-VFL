@@ -31,7 +31,7 @@ import pandas as pd
 import torch
 import torch.nn.functional as F
 
-from pe_common import DEV, evaluate_all, fmt, predict_proba, robust_download, save_json, summarize, train_head
+from pe_common import DEV, class_weights, evaluate_all, fmt, load_json, predict_proba, robust_download, save_json, summarize, train_head
 
 ROOT = os.environ.get("PE_WS2", "/content/ws2")
 SUF = os.environ.get("PE_WS_SUFFIX", "")  # e.g. "_grouped": new result files next to the old ones
@@ -40,11 +40,6 @@ ZEN = "https://zenodo.org/records/6810792/files"
 EXCLUDED = ["ASMSpotter-1-1-1", "Landcover-1062091", "UNHCR-HUNs002665"]
 GSD = {"1.5m": 1050, "3m": 518, "6m": 266, "10m": 168}
 NIR, SWIR, RGB = [7, 3, 2], [12, 8, 3], [3, 2, 1]  # L1C band order B1..B8, B8A, B9..B12
-
-
-def sh(c):
-    print("+", c, flush=True)
-    subprocess.run(c, shell=True, check=True)
 
 
 def meta():
@@ -199,17 +194,11 @@ def features():
 
 # ------------------------------------------------------------------ heads
 def labels(df, task):
-    if task == "ipcc":
-        col = df["IPCC Class"].fillna("Other").astype(str)
-    elif task == "smod":
-        col = df["SMOD Class"].astype(str)
-    else:
-        col = df["LCCS class"].astype(str)
+    col = {"ipcc": df["IPCC Class"].fillna("Other"), "smod": df["SMOD Class"], "lccs": df["LCCS class"]}[task].astype(str)
     counts = col.value_counts()
     keep = counts[counts >= 40].index if task == "lccs" else counts.index
     classes = sorted(keep)
-    y = np.array([classes.index(c) if c in classes else -1 for c in col])
-    return y, classes
+    return np.array([classes.index(c) if c in classes else -1 for c in col]), classes
 
 
 def sites(aoi):
@@ -255,8 +244,7 @@ def heads():
             if s in P:
                 configs[f"SPOT {k} + {s}"] = [f"SPOT {k}", s]
     configs["SPOT CLIP-L + S2 CLIP-L"] = ["SPOT CLIP-L", "S2 CLIP-L"]
-    path = os.path.join(OUT, f"ws_sensors{SUF}.json")
-    res = json.load(open(path)) if os.path.exists(path) else {}
+    res = load_json(f"ws_sensors{SUF}.json")
     oof_path = os.path.join(OUT, f"ws_sensors_oof{SUF}.npz")  # out-of-fold probabilities (float16) of the MLP heads,
     oof = dict(np.load(oof_path)) if os.path.exists(oof_path) else {}  # for per-class scores; kept when resuming
     for task in ("ipcc", "smod", "lccs"):
@@ -283,8 +271,7 @@ def heads():
                         A = P[p][sel]
                         Z.append((A - A[tr].mean(0)) / (A[tr].std(0) + 1e-6))
                     X = torch.as_tensor(np.concatenate(Z, 1), device=DEV)
-                    cnt = np.bincount(y[tr], minlength=C).astype(float)
-                    m = train_head(X[tr], yt[tr], X[va], yt[va], C, arch=arch, seed=k, class_weight=(cnt.sum() / (C * np.maximum(cnt, 1))).tolist())
+                    m = train_head(X[tr], yt[tr], X[va], yt[va], C, arch=arch, seed=k, class_weight=class_weights(y[tr], C))
                     runs.append(evaluate_all(m, X[te], yt[te]))
                     pr[te] = predict_proba(m, X[te]).cpu().numpy()
                 out[key] = summarize(runs)
@@ -295,7 +282,9 @@ def heads():
             np.savez_compressed(os.path.join(OUT, f"ws_sensors_oof{SUF}.npz"), **oof)
         if task == "ipcc":
             for a, b in (("SPOT 1.5m", "S2 MS"), ("SPOT 6m", "S2 MS")):
-                os.makedirs(os.environ.get("PE_HE_DS", "/content/he_ds"), exist_ok=True); np.savez(f"{os.environ.get('PE_HE_DS', '/content/he_ds')}/he_ds_worldstrat_ipcc_{a.split()[1]}_{b.replace(' ', '')}.npz", n_parties=2, p0=P[a][sel].astype(np.float16),
+                d = os.environ.get("PE_HE_DS", "/content/he_ds")
+                os.makedirs(d, exist_ok=True)
+                np.savez(f"{d}/he_ds_worldstrat_ipcc_{a.split()[1]}_{b.replace(' ', '')}.npz", n_parties=2, p0=P[a][sel].astype(np.float16),
                          p1=P[b][sel].astype(np.float16), y=y, fold=f, metric="f1")
     save_json(f"ws_sensors{SUF}.json", res)
 

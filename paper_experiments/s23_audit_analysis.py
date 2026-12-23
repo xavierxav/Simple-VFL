@@ -113,7 +113,7 @@ def main():
         maj = {c: pd.Series(prov[ia[ok & (ya == c)]]).mode().iloc[0] for c in np.unique(ya[ok])}
         bad = ok & np.array([maj.get(c) != (prov[j] if j >= 0 else None) for c, j in zip(ya, ia)])
         ia[bad] = -1
-        itr, ite, mtr, mte = ia[:ntr], ia[ntr:], ma[:ntr], ma[ntr:]
+        itr, ite = ia[:ntr], ia[ntr:]
         utr, ute = set(itr[itr >= 0]), set(ite[ite >= 0])
         res["mapping"] = {"train_unique": int(len(utr)), "test_unique": int(len(ute)), "n_train": int(ntr),
                           "n_test": int(len(ite)), "unmatched_train": int((itr < 0).sum()), "unmatched_test": int((ite < 0).sum()),

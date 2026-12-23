@@ -4,14 +4,8 @@
 #   one early-stopping rule for every head (weighted val loss / val macro F1) and weight decay (s19, PE_REG_EXTRA);
 #   ridge with the party scaling chosen on validation on MILK10k and split CIFAR (s13, ridge_sel).
 cd "$(dirname "$0")"
-L=/content/logs; mkdir -p $L /content/results /content/scratch_out
-step() {
-  local n=$1; shift
-  echo "$(date +%H:%M:%S) start $n"
-  python -u "$@" > $L/$n.log 2>&1
-  local rc=$?
-  echo "$(date +%H:%M:%S) end $n (exit $rc)"
-}
+source chain_lib.sh
+mkdir -p /content/scratch_out
 pip install -q peft open_clip_torch tenseal > /dev/null 2>&1
 cp -n ../paper_results/milk_reg.json /content/results/  # s19 adds keys to the existing file
 step milk_prep s11_milk10k.py prepare

@@ -1,6 +1,7 @@
 """Small helpers shared by the stages.  Importing this module has no side effect and does not need torch."""
 
 import json
+import math
 import os
 
 import numpy as np
@@ -13,6 +14,14 @@ def atomic_json(path, obj):
     with open(tmp, "w") as fh:
         json.dump(obj, fh, indent=1, default=float)
     os.replace(tmp, path)
+
+
+def read_json(path):
+    """The stored object, {} if the file does not exist."""
+    if not os.path.exists(path):
+        return {}
+    with open(path) as fh:
+        return json.load(fh)
 
 
 def atomic_npz(path, **arrays):
@@ -59,6 +68,37 @@ def amp():
     from pe_split import amp as gpu_amp
 
     return gpu_amp()
+
+
+def amp_scaler():
+    """pe_split.scaler on GPU, a disabled GradScaler on CPU (check modes)."""
+    import torch
+
+    if not torch.cuda.is_available():
+        return torch.amp.GradScaler("cpu", enabled=False)
+    from pe_split import scaler
+
+    return scaler()
+
+
+def color_jitter(x, brightness, contrast, saturation, angle):
+    """RGB batch [B, 3, H, W] in [0, 1]: brightness, contrast and saturation factors [B, 1, 1, 1], then hue angle [B]."""
+    import torch
+
+    x = (x * brightness).clamp(0.0, 1.0)
+    luma = (0.2989 * x[:, 0:1] + 0.5870 * x[:, 1:2] + 0.1140 * x[:, 2:3]).mean(dim=(-2, -1), keepdim=True)
+    x = (luma + contrast * (x - luma)).clamp(0.0, 1.0)
+    gray = 0.2989 * x[:, 0:1] + 0.5870 * x[:, 1:2] + 0.1140 * x[:, 2:3]
+    x = (gray + saturation * (x - gray)).clamp(0.0, 1.0)
+    ca, sa = torch.cos(angle)[:, None, None], torch.sin(angle)[:, None, None]
+    # Rodrigues rotation around [1,1,1]/sqrt(3) in RGB space (preserves luminance sum)
+    r0, g0, b0 = x[:, 0], x[:, 1], x[:, 2]
+    k = 1.0 / 3.0
+    s3 = math.sqrt(1.0 / 3.0)
+    r1 = (ca + k * (1 - ca)) * r0 + (k * (1 - ca) - s3 * sa) * g0 + (k * (1 - ca) + s3 * sa) * b0
+    g1 = (k * (1 - ca) + s3 * sa) * r0 + (ca + k * (1 - ca)) * g0 + (k * (1 - ca) - s3 * sa) * b0
+    b1 = (k * (1 - ca) - s3 * sa) * r0 + (k * (1 - ca) + s3 * sa) * g0 + (ca + k * (1 - ca)) * b0
+    return torch.stack([r1, g1, b1], 1).clamp(0.0, 1.0)
 
 
 def scaler_step(sc, opt, sched):

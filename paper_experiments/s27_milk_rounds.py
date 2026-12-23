@@ -41,13 +41,14 @@ import time
 
 import numpy as np
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pe_common import DEV, OUT, metrics_from_proba, predict_proba, save_json, seed_all, train_head  # noqa: E402
 from pe_split import SplitModel, _augment, _batch, _predict, amp, scaler  # noqa: E402
+from pe_utils import atomic_npz  # noqa: E402
 from s11_milk10k import ROOT, SUF, class_weights, folds, lesions, zscore  # noqa: E402
+from s30_clipl_lora import trainable_state  # noqa: E402
 
 KIND = "dinov2_b_lora"
 LR_LORA, LR_TOP, WD, BS, EPOCHS = 5e-4, 1e-3, 1e-4, 64, 10
@@ -75,10 +76,13 @@ def embed(bottom, P, idx, bs=256):
     return torch.cat(out).half().float()
 
 
+def percent(y, proba):
+    return {k: v * 100 for k, v in metrics_from_proba(y, proba).items()}
+
+
 def scores(y, idx, logits):
     p = F.softmax(logits, 1).cpu().numpy()
-    m = metrics_from_proba(y[idx], p)
-    return {k: v * 100 for k, v in m.items()}, p
+    return percent(y[idx], p), p
 
 
 PARTIES = ("clin", "derm")
@@ -101,9 +105,7 @@ def resume(name):
 
 def flush(name, res, probs, npz):
     """Probabilities first (atomic rename), then the JSON that carries "done": a fold marked done always has its npz."""
-    tmp = npz + ".tmp.npz"
-    np.savez_compressed(tmp, **probs)
-    os.replace(tmp, npz)
+    atomic_npz(npz, **probs)
     save_json(f"{name}.json", res)
 
 
@@ -134,7 +136,6 @@ def run_split(fold_ids, sel=PARTIES):
         yt = torch.as_tensor(y, device=DEV)
         g = torch.Generator().manual_seed(f)
         d = sum(b.dim for b in model.bottoms)
-        trainable = {n for n, p in model.named_parameters() if p.requires_grad}
         log, best, best_state, step, msgs, nbytes, t0 = [], float("inf"), None, 0, 0, 0, time.time()
         run_loss, run_n = 0.0, 0
         sc = scaler()  # loss scaling only with fp16 (T4); a no-op with bf16
@@ -156,7 +157,7 @@ def run_split(fold_ids, sel=PARTIES):
             rec["eligible"] = eligible
             if eligible and vl < best:
                 best = vl
-                best_state = {k: v.detach().clone() for k, v in model.state_dict().items() if k in trainable or "running" in k or "num_batches" in k}
+                best_state = trainable_state(model)
                 rec["best_so_far"] = True
             res[str(f)] = {"log": log, "done": False}
             flush(name, res, probs, npz)
@@ -250,12 +251,11 @@ def run_rounds(fold_ids, R, E, local="target", shrink=0.5):
             Z = torch.as_tensor(zscore(H.cpu().numpy(), tr), device=DEV)  # one-upload head of stage 11 on these embeddings
             m = train_head(Z[tr], yt[tr], Z[va], yt[va], NCLS, arch="mlp2", seed=f, class_weight=cw)
             with torch.no_grad():
-                pv, pt = predict_proba(m, Z[va]), predict_proba(m, Z[te])
-            vs = {k: v * 100 for k, v in metrics_from_proba(y[va], pv.cpu().numpy()).items()}
-            ts = {k: v * 100 for k, v in metrics_from_proba(y[te], pt.cpu().numpy()).items()}
+                pv, pt = predict_proba(m, Z[va]), predict_proba(m, Z[te]).cpu().numpy()
+            vs, ts = percent(y[va], pv.cpu().numpy()), percent(y[te], pt)
             rec.update({"fresh_val_loss": F.nll_loss(torch.log(pv.clamp_min(1e-12)), yt[va]).item(), "fresh_epochs": m.epochs_run,
                         **{f"fresh_val_{k}": v for k, v in vs.items()}, **{f"fresh_test_{k}": v for k, v in ts.items()}})
-            probs[f"f{f}_r{r}_fresh"] = pt.cpu().numpy().astype(np.float32)
+            probs[f"f{f}_r{r}_fresh"] = pt.astype(np.float32)
             rec["secs"] = time.time() - t0  # scores available
             log.append(rec)
             print(f"R{R}E{E} f{f} round {r}: fresh val F1 {vs['f1']:.2f} test F1 {ts['f1']:.2f}" +

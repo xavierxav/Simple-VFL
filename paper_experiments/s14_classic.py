@@ -16,7 +16,6 @@ Outputs: classic.json; he_ds_*.npz (party features for stage 13).
 
 import argparse
 import glob
-import json
 import os
 import re
 import time
@@ -24,10 +23,9 @@ import time
 import numpy as np
 import torch
 
-from pe_common import DEV, evaluate_all, fmt, save_json, split_val, summarize, train_head
+from pe_common import DEV, evaluate_all, fmt, load_json, save_json, split_val, summarize, train_head
 
 ROOT = os.environ.get("PE_CLASSIC", "/content/classic")
-OUT = os.environ.get("PE_OUT", "/content/results")
 ENCODERS = ["dinov2_g", "clip_l14"]
 PIECES = {  # name: (rows, cols) slices of the 32x32 image, output size (H, W)
     "full": ((0, 32), (0, 32), (224, 224)),
@@ -69,6 +67,16 @@ def features_cifar(name, encoders, pieces):
             print(f"{name} {enc} {p} {a.shape} {time.time() - t:.0f}s", flush=True)
         del fn
         torch.cuda.empty_cache()
+
+
+def save_topbottom(name, enc, top, bottom, y, ntr):
+    """Party features for the encrypted-head stage (stage 13): top and bottom halves, 2 parties."""
+    split = np.zeros(len(y), int)
+    split[ntr:] = 2  # test rows
+    d = os.environ.get("PE_HE_DS", "/content/he_ds")
+    os.makedirs(d, exist_ok=True)
+    np.savez(f"{d}/he_ds_{name}_{enc}_topbottom.npz", n_parties=2, p0=top.astype(np.float16), p1=bottom.astype(np.float16), y=y,
+             split=split, metric="acc")
 
 
 def heads_cifar(name, encoders, res, seeds=(0, 1, 2)):
@@ -116,11 +124,8 @@ def heads_cifar(name, encoders, res, seeds=(0, 1, 2)):
                 out[key] = summarize(runs)
                 print(f"{name} {enc:9s} {key:34s} {fmt(out[key])}", flush=True)
             save_json("classic.json", res)
-        if enc == encoders[0]:  # party features for the encrypted-head stage (top/bottom, 2 parties)
-            split = np.zeros(len(y), int)
-            split[te] = 2
-            os.makedirs(os.environ.get("PE_HE_DS", "/content/he_ds"), exist_ok=True); np.savez(f"{os.environ.get('PE_HE_DS', '/content/he_ds')}/he_ds_{name}_{enc}_topbottom.npz", n_parties=2, p0=F["top"].cpu().numpy().astype(np.float16),
-                     p1=F["bottom"].cpu().numpy().astype(np.float16), y=y, split=split, metric="acc")
+        if enc == encoders[0]:
+            save_topbottom(name, enc, F["top"].cpu().numpy(), F["bottom"].cpu().numpy(), y, ntr)
 
 
 # ------------------------------------------------------------------ ModelNet40, 12 views
@@ -145,8 +150,6 @@ def modelnet_index(root):
 
 
 def features_modelnet(root, encoders):
-    from PIL import Image
-
     from pe_encoders import encoder, extract
 
     idx, classes = modelnet_index(root)
@@ -218,18 +221,13 @@ def main():
     a = ap.parse_args()
     os.makedirs(ROOT, exist_ok=True)
     enc = a.encoders.split(",")
-    path = os.path.join(OUT, "classic.json")
-    res = json.load(open(path)) if os.path.exists(path) else {}
+    res = load_json("classic.json")
     for ds in a.datasets.split(","):
         if ds.startswith("cifar") and os.environ.get("PE_CLASSIC_HE_ONLY"):  # only the top/bottom party features for stage 13
             features_cifar(ds, enc, ["top", "bottom"])
             _, y, ntr = cifar(ds)
-            split = np.zeros(len(y), int)
-            split[ntr:] = 2
-            d = os.environ.get("PE_HE_DS", "/content/he_ds")
-            os.makedirs(d, exist_ok=True)
-            np.savez(f"{d}/he_ds_{ds}_{enc[0]}_topbottom.npz", n_parties=2, p0=np.load(f"{ROOT}/f_{ds}_{enc[0]}_top.npy").astype(np.float16),
-                     p1=np.load(f"{ROOT}/f_{ds}_{enc[0]}_bottom.npy").astype(np.float16), y=y, split=split, metric="acc")
+            top, bottom = (np.load(f"{ROOT}/f_{ds}_{enc[0]}_{p}.npy") for p in ("top", "bottom"))
+            save_topbottom(ds, enc[0], top, bottom, y, ntr)
             print("he_ds", ds, flush=True)
         elif ds.startswith("cifar"):
             pieces = list(PIECES) if ds == "cifar10" else ["full", "top", "bottom", "q0", "q1", "q2", "q3"]

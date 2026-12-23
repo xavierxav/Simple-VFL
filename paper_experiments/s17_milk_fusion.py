@@ -11,19 +11,15 @@ Same folds, class-balanced loss and model selection as s11.  -> milk_fusion.json
 """
 
 import argparse
-import json
 import os
 
 import numpy as np
 import torch
 import torch.nn.functional as F
-from sklearn.metrics import f1_score
 
-from pe_common import DEV, fmt, metrics_from_proba, predict_proba, save_json, summarize, train_head
+from pe_common import DEV, fmt, load_json, metrics_from_proba, predict_proba, save_json, summarize, train_head
 from s11_milk10k import ROOT, class_weights, folds, lesions, meta_features, zscore
-from s16_ws_fusion import BranchHead, fit_custom
-
-OUT = os.environ.get("PE_OUT", "/content/results")
+from s16_ws_fusion import BranchHead, error_overlap, fit_custom, late, val_weight
 
 
 def load(enc, view):
@@ -40,8 +36,7 @@ def main():
     Fo = folds(y)
     meta = meta_features(les)
     yt = torch.as_tensor(y, device=DEV)
-    path = os.path.join(OUT, "milk_fusion.json")
-    res = json.load(open(path)) if os.path.exists(path) else {}
+    res = load_json("milk_fusion.json")
     for enc in a.encoders.split(","):
         if not all(os.path.exists(f"{ROOT}/f_{e}_derm.npy") for e in enc.split("+")):
             print("skip", enc, flush=True)
@@ -72,25 +67,13 @@ def main():
         if key not in out:
             runs, ws = [], []
             for f, (tr, va, te) in enumerate(Fo):
-                la, lb = np.log(prob["clin"][0][f] + 1e-9), np.log(prob["derm"][0][f] + 1e-9)
-                grid = np.linspace(0, 1, 21)
-                vals = [f1_score(y[va], (w * la + (1 - w) * lb).argmax(1), average="macro", labels=np.arange(C), zero_division=0) for w in grid]
-                w = grid[int(np.argmax(vals))]
+                w = val_weight(prob["clin"][0][f], prob["derm"][0][f], y[va], C)
                 ws.append(float(w))
-                pr = np.exp(w * np.log(prob["clin"][1][f] + 1e-9) + (1 - w) * np.log(prob["derm"][1][f] + 1e-9))
-                runs.append(metrics_from_proba(y[te], pr / pr.sum(1, keepdims=True)))
+                runs.append(metrics_from_proba(y[te], late(prob["clin"][1][f], prob["derm"][1][f], w)))
             record(key, runs)
             out[key]["clin_weight"] = ws
         # error overlap of the single-party heads
-        both, either, ea, eb = [], [], [], []
-        for f, (tr, va, te) in enumerate(Fo):
-            ra, rb = prob["clin"][1][f].argmax(1) == y[te], prob["derm"][1][f].argmax(1) == y[te]
-            both.append(100 * np.mean(~ra & ~rb))
-            either.append(100 * np.mean(ra | rb))
-            ea.append(100 * np.mean(~ra))
-            eb.append(100 * np.mean(~rb))
-        out["diag clin vs derm"] = {"err_a": float(np.mean(ea)), "err_b": float(np.mean(eb)), "both_wrong": float(np.mean(both)),
-                                    "oracle_acc": float(np.mean(either)), "both_wrong_if_independent": float(np.mean(ea) * np.mean(eb) / 100)}
+        out["diag clin vs derm"] = error_overlap(prob["clin"][1], prob["derm"][1], y, Fo)
         print(enc, "diag", out["diag clin vs derm"], flush=True)
         # branch heads
         for parts, pdrop in ((["clin", "derm"], 0.0), (["clin", "derm"], 0.3), (["clin", "derm", "meta"], 0.3)):

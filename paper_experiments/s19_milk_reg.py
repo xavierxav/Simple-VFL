@@ -16,7 +16,6 @@ Head variants (clinical + dermoscopic, DINOv2-g / CLIP-L / MONET, same folds and
 """
 
 import argparse
-import json
 import os
 
 import numpy as np
@@ -24,10 +23,10 @@ import torch
 import torch.nn.functional as F
 from sklearn.metrics import f1_score
 
-from pe_common import DEV, fmt, metrics_from_proba, predict_proba, save_json, seed_all, summarize, train_head
+from pe_common import DEV, fmt, load_json, metrics_from_proba, predict_proba, save_json, seed_all, summarize, train_head
 from s11_milk10k import ROOT, SIZE, class_weights, folds, lesions, zscore
+from s16_ws_fusion import late, pca_fit
 
-OUT = os.environ.get("PE_OUT", "/content/results")
 ENCS = ["dinov2_g", "clip_l14", "monet"]
 C = 7
 
@@ -51,18 +50,6 @@ def views(encs):
             print(name, k, a.shape, flush=True)
         del fn
         torch.cuda.empty_cache()
-
-
-def late(pa, pb, w):
-    pr = np.exp(w * np.log(pa + 1e-9) + (1 - w) * np.log(pb + 1e-9))
-    return pr / pr.sum(1, keepdims=True)
-
-
-def pca(X, tr, d):
-    m = X[tr].mean(0)
-    _, _, Vt = np.linalg.svd(X[tr] - m, full_matrices=False)
-    Z = (X - m) @ Vt[:d].T
-    return Z / (Z[tr].std(0) + 1e-6)
 
 
 def train_mixup(X, y_t, tr, va, w, seed, alpha=0.4, epochs=50, bs=512, patience=10):
@@ -111,8 +98,7 @@ def heads(encs):
     y = les["dx7"].to_numpy()
     Fo = folds(y)
     yt = torch.as_tensor(y.copy(), device=DEV)
-    path = os.path.join(OUT, "milk_reg.json")
-    res = json.load(open(path)) if os.path.exists(path) else {}
+    res = load_json("milk_reg.json")
     for enc in encs:
         if not os.path.exists(f"{ROOT}/f_{enc}_derm.npy"):
             continue
@@ -181,7 +167,7 @@ def heads(encs):
                 pcs, pds = run(f"clin|stop {sel}", z("clin"), select=sel), run(f"derm|stop {sel}", z("derm"), select=sel)
                 late_runs(f"late fusion (fixed 0.5)|stop {sel}", pcs, pds, fixed=0.5)
             run("concat + weight decay 1e-3|stop f1", cat, select="f1", wd=1e-3)
-        run("concat + PCA-256 per party", lambda tr: np.concatenate([pca(P["clin"], tr, 256), pca(P["derm"], tr, 256)], 1))
+        run("concat + PCA-256 per party", lambda tr: np.concatenate([pca_fit(P["clin"], tr, 256), pca_fit(P["derm"], tr, 256)], 1))
         run("concat + input dropout 0.5", cat, fit="dropout")
         run("concat + feature noise 0.5", cat, fit="noise")
         run("concat + feature mixup 0.4", cat, fit="mixup")

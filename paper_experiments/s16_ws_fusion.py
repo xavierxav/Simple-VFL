@@ -29,12 +29,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 from sklearn.metrics import f1_score
 
-from pe_common import DEV, evaluate_all, fmt, metrics_from_proba, predict_proba, save_json, seed_all, summarize, train_head
+from pe_common import DEV, class_weights, evaluate_all, fmt, load_json, metrics_from_proba, predict_proba, save_json, seed_all, summarize, train_head
+from s15_worldstrat_sensors import NIR, RGB, ROOT, SUF, SWIR, folds, labels, sites
 
-ROOT = os.environ.get("PE_WS2", "/content/ws2")
-SUF = os.environ.get("PE_WS_SUFFIX", "")
-OUT = os.environ.get("PE_OUT", "/content/results")
-NIR, SWIR, RGB = [7, 3, 2], [12, 8, 3], [3, 2, 1]
 B2, B10 = 1, 10  # blue, cirrus (L1C order B1..B8, B8A, B9, B10, B11, B12)
 
 
@@ -126,36 +123,6 @@ def extra():
 
 
 # ------------------------------------------------------------------ heads
-def labels(df, task):
-    col = {"ipcc": df["IPCC Class"].fillna("Other"), "smod": df["SMOD Class"], "lccs": df["LCCS class"]}[task].astype(str)
-    counts = col.value_counts()
-    keep = counts[counts >= 40].index if task == "lccs" else counts.index
-    classes = sorted(keep)
-    return np.array([classes.index(c) if c in classes else -1 for c in col]), classes
-
-
-def sites(aoi):
-    """WorldStrat site of each area: Amnesty and ASMSpotter areas of 22.5 km2 were imaged as 9 adjacent 2.5 km2
-    tiles named <site>-<i>-<j>, which share their surroundings and almost always their labels."""
-    aoi = pd.Series(aoi).astype(str)
-    multi = aoi.str.match(r"^(Amnesty|ASMSpotter)")
-    return np.where(multi, aoi.str.replace(r"-\d+-\d+$", "", regex=True), aoi)
-
-
-def folds(y, groups=None, k=5):
-    """Stratified 5-fold CV; with groups (PE_WS_GROUPED=1, default), the tiles of a site stay in the same fold."""
-    from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
-
-    f = np.zeros(len(y), int)
-    if groups is not None and os.environ.get("PE_WS_GROUPED", "1") == "1":
-        it = StratifiedGroupKFold(k, shuffle=True, random_state=0).split(np.zeros(len(y)), y, groups)
-    else:
-        it = StratifiedKFold(k, shuffle=True, random_state=0).split(np.zeros(len(y)), y)
-    for i, (_, te) in enumerate(it):
-        f[te] = i
-    return f
-
-
 def std_fit(A, tr):
     """Standardise with training statistics; works for [N, d] and [N, R, d] (statistics over N and R)."""
     ax = (0,) if A.ndim == 2 else (0, 1)
@@ -168,6 +135,33 @@ def pca_fit(A, tr, d):
     _, _, Vt = np.linalg.svd(A[tr] - m, full_matrices=False)
     Z = (A - m) @ Vt[:d].T
     return Z / (Z[tr].std(0) + 1e-6)
+
+
+def late(pa, pb, w):
+    """Late fusion: weighted mean of the log-probabilities of two parties, as probabilities."""
+    pr = np.exp(w * np.log(pa + 1e-9) + (1 - w) * np.log(pb + 1e-9))
+    return pr / pr.sum(1, keepdims=True)
+
+
+def val_weight(pa, pb, y, n_cls):
+    """Weight of the first party in the late fusion, chosen on validation macro F1."""
+    la, lb = np.log(pa + 1e-9), np.log(pb + 1e-9)
+    grid = np.linspace(0, 1, 21)
+    vals = [f1_score(y, (w * la + (1 - w) * lb).argmax(1), average="macro", labels=np.arange(n_cls), zero_division=0) for w in grid]
+    return grid[int(np.argmax(vals))]
+
+
+def error_overlap(pa, pb, y, split):
+    """Do the two parties fail on the same samples?  pa, pb: test probabilities of each fold; rates in %, mean over folds."""
+    both, either, ea, eb = [], [], [], []
+    for k, (tr, va, te) in enumerate(split):
+        ra, rb = pa[k].argmax(1) == y[te], pb[k].argmax(1) == y[te]
+        both.append(100 * np.mean(~ra & ~rb))
+        either.append(100 * np.mean(ra | rb))
+        ea.append(100 * np.mean(~ra))
+        eb.append(100 * np.mean(~rb))
+    return {"err_a": float(np.mean(ea)), "err_b": float(np.mean(eb)), "both_wrong": float(np.mean(both)),
+            "oracle_acc": float(np.mean(either)), "both_wrong_if_independent": float(np.mean(ea) * np.mean(eb) / 100)}
 
 
 class SetHead(nn.Module):
@@ -296,8 +290,7 @@ def heads():
         del S2K
         if "S2 centre clear-mean" in P:
             P["S2 3 scales clear-mean"] = np.concatenate([P["S2 clear-mean"], P["S2 centre1k clear-mean"], P["S2 centre clear-mean"]], 1)
-    path = os.path.join(OUT, f"ws_fusion{SUF}.json")
-    res = json.load(open(path)) if os.path.exists(path) else {}
+    res = load_json(f"ws_fusion{SUF}.json")
     single = list(P)
     concat = [["SPOT", "S2 mean"], ["SPOT", "S2 median"], ["SPOT", "S2 mean+std"], ["SPOT", "S2 clear-mean"], ["SPOT centre", "S2 centre mean"],
               ["SPOT full+centre", "S2 clear-mean"], ["SPOT full+centre", "S2 centre clear-mean"], ["SPOT tiles mean", "S2 clear-mean"],
@@ -315,8 +308,7 @@ def heads():
         split = [(np.where((f != k) & (f != (k + 1) % 5))[0], np.where(f == (k + 1) % 5)[0], np.where(f == k)[0]) for k in range(5)]
 
         def cw(tr):
-            cnt = np.bincount(y[tr], minlength=C).astype(float)
-            return torch.tensor(cnt.sum() / (C * np.maximum(cnt, 1)), dtype=torch.float32, device=DEV)
+            return torch.tensor(class_weights(y[tr], C), dtype=torch.float32, device=DEV)
 
         def record(key, runs):
             out[key] = summarize(runs)
@@ -345,12 +337,7 @@ def heads():
         for parts in concat:
             key = " + ".join(parts) + "|concat"
             if key not in out:
-                runs = []
-                for k, (tr, va, te) in enumerate(split):
-                    X = torch.as_tensor(np.concatenate([std_fit(P[p][sel], tr) for p in parts], 1), device=DEV)
-                    m = train_head(X[tr], yt[tr], X[va], yt[va], C, arch="mlp2", seed=k, class_weight=cw(tr).tolist())
-                    runs.append(evaluate_all(m, X[te], yt[te]))
-                record(key, runs)
+                plain(key, parts)
         key = "SPOT + S2 clear-mean|pca256 concat"
         if key not in out and "S2 clear-mean" in P:
             plain(key, ["SPOT", "S2 clear-mean"], pca=256)
@@ -361,29 +348,16 @@ def heads():
                 continue
             runs, ws = [], []
             for k, (tr, va, te) in enumerate(split):
-                la, lb = np.log(probas[a][0][k] + 1e-9), np.log(probas[b][0][k] + 1e-9)
-                grid = np.linspace(0, 1, 21)
-                vals = [f1_score(y[va], (w * la + (1 - w) * lb).argmax(1), average="macro", labels=np.arange(C), zero_division=0) for w in grid]
-                w = grid[int(np.argmax(vals))]
+                w = val_weight(probas[a][0][k], probas[b][0][k], y[va], C)
                 ws.append(float(w))
-                ta, tb = np.log(probas[a][1][k] + 1e-9), np.log(probas[b][1][k] + 1e-9)
-                pr = np.exp(w * ta + (1 - w) * tb)
-                runs.append(metrics_from_proba(y[te], pr / pr.sum(1, keepdims=True)))
+                runs.append(metrics_from_proba(y[te], late(probas[a][1][k], probas[b][1][k], w)))
             record(key, runs)
             out[key]["spot_weight"] = ws
         # diagnostics: do the two parties fail on the same areas?
         for a, b in (("SPOT", "S2 mean"), ("SPOT", "S2 clear-mean"), ("SPOT 3 scales", "S2 3 scales clear-mean")):
             if not probas.get(a) or not probas.get(b):
                 continue
-            both, either, ea, eb = [], [], [], []
-            for k, (tr, va, te) in enumerate(split):
-                ra, rb = probas[a][1][k].argmax(1) == y[te], probas[b][1][k].argmax(1) == y[te]
-                both.append(100 * np.mean(~ra & ~rb))
-                either.append(100 * np.mean(ra | rb))
-                ea.append(100 * np.mean(~ra))
-                eb.append(100 * np.mean(~rb))
-            out[f"diag {a} vs {b}"] = {"err_a": float(np.mean(ea)), "err_b": float(np.mean(eb)), "both_wrong": float(np.mean(both)),
-                                       "oracle_acc": float(np.mean(either)), "both_wrong_if_independent": float(np.mean(ea) * np.mean(eb) / 100)}
+            out[f"diag {a} vs {b}"] = error_overlap(probas[a][1], probas[b][1], y, split)
             print(task, "diag", a, b, out[f"diag {a} vs {b}"], flush=True)
         # branch head: per-party projections, auxiliary losses, modality dropout
         for parts, pdrop in ((["SPOT", "S2 clear-mean"], 0.0), (["SPOT", "S2 clear-mean"], 0.3), (["SPOT full+centre", "S2 centre clear-mean"], 0.3),

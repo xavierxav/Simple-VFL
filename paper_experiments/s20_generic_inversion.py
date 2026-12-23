@@ -31,7 +31,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from pe_common import DEV, OUT, seed_all, split_val, train_head, predict_proba
+from pe_common import DEV, OUT, load_json, predict_proba, psnr, seed_all, split_val, ssim, train_head
+from pe_encoders import CLIPN
 
 CACHE = os.environ.get("PE_CACHE", "/content/cache/vb")
 STUB = bool(os.environ.get("PE_STUB"))
@@ -42,12 +43,7 @@ STEPS = int(os.environ.get("PE_GI_STEPS", "25"))
 KS = [int(k) for k in os.environ.get("PE_GI_KS", "10,100,1000,3142").split(",")]
 PATH = os.path.join(OUT, "generic_inversion.json")
 NPZ = os.path.join(OUT, "generic_inversion_examples.npz")
-CLIPN = ([0.48145466, 0.4578275, 0.40821073], [0.26862954, 0.26130258, 0.27577711])
 NEX = 8  # examples kept per configuration (128x128)
-
-
-def load_res():
-    return json.load(open(PATH)) if os.path.exists(PATH) else {}
 
 
 def save(res, ex=None):
@@ -63,22 +59,6 @@ def save(res, ex=None):
 def resize_u8(imgs, size):
     x = torch.as_tensor(np.ascontiguousarray(imgs)).float()
     return F.interpolate(x, size=(size, size), mode="area" if x.shape[-1] > size else "bilinear").clamp(0, 255).round().byte().numpy()
-
-
-def psnr(x, y):
-    return 10 * torch.log10(1.0 / F.mse_loss(x, y, reduction="none").mean((1, 2, 3)).clamp_min(1e-10))
-
-
-def ssim(x, y, win=11, sigma=1.5):  # same as stage 4
-    g = torch.exp(-((torch.arange(win, device=x.device) - win // 2) ** 2) / (2 * sigma**2))
-    g = (g / g.sum())[:, None]
-    k = (g @ g.T)[None, None].repeat(3, 1, 1, 1)
-    f = lambda t: F.conv2d(t, k, groups=3)  # noqa: E731
-    mx, my = f(x), f(y)
-    sxx, syy, sxy = f(x * x) - mx**2, f(y * y) - my**2, f(x * y) - mx * my
-    c1, c2 = 0.01**2, 0.03**2
-    s = ((2 * mx * my + c1) * (2 * sxy + c2)) / ((mx**2 + my**2 + c1) * (sxx + syy + c2))
-    return s.mean((1, 2, 3))
 
 
 def pix(rec, orig):
@@ -238,7 +218,7 @@ def vb_data():
 def vb():
     from s7_vb_encoders import prep
 
-    res = load_res()
+    res = load_json("generic_inversion.json")
     out = res.setdefault("vb", {})
     dec, judge = Decoder(), Judge()
     A, Fc, y = vb_data()
@@ -436,7 +416,7 @@ def spectral_alignment(C, PUB, d):
 
 
 def defences():
-    res = load_res()
+    res = load_json("generic_inversion.json")
     out = res.setdefault("defences", {})
     dec, judge = Decoder(), Judge()
     A, Fc, y = vb_data()
@@ -547,7 +527,7 @@ def defences():
 def milk():
     from s11_milk10k import ROOT, folds, lesions
 
-    res = load_res()
+    res = load_json("generic_inversion.json")
     out = res.setdefault("milk", {})
     dec, judge = Decoder(), Judge()
     les = lesions()

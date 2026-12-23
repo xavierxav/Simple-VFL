@@ -46,7 +46,7 @@ import torch.nn.functional as F
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from pe_utils import amp, atomic_json, atomic_npy, atomic_npz, scaler_step  # noqa: E402
+from pe_utils import amp, amp_scaler, atomic_json, atomic_npy, atomic_npz, color_jitter, read_json, scaler_step  # noqa: E402
 RES = os.path.join(HERE, "..", "paper_results")
 OUTD = os.environ.get("PE_OUT", "/content/results")
 ENC = "clip_b16"
@@ -129,18 +129,7 @@ def simclr_view(x, g, size=224):
     c = torch.empty(B, 1, 1, 1).uniform_(0.6, 1.4, generator=g).to(dev)
     s = torch.empty(B, 1, 1, 1).uniform_(0.6, 1.4, generator=g).to(dev)
     ang = torch.empty(B).uniform_(-0.1 * 2 * math.pi, 0.1 * 2 * math.pi, generator=g).to(dev)
-    w = (v * b).clamp(0, 1)
-    luma = (0.2989 * w[:, 0:1] + 0.5870 * w[:, 1:2] + 0.1140 * w[:, 2:3]).mean(dim=(-2, -1), keepdim=True)
-    w = (luma + c * (w - luma)).clamp(0, 1)
-    gray = 0.2989 * w[:, 0:1] + 0.5870 * w[:, 1:2] + 0.1140 * w[:, 2:3]
-    w = (gray + s * (w - gray)).clamp(0, 1)
-    ca, sa = torch.cos(ang)[:, None, None], torch.sin(ang)[:, None, None]
-    k, s3 = 1.0 / 3.0, math.sqrt(1.0 / 3.0)
-    r0, g0, b0 = w[:, 0], w[:, 1], w[:, 2]
-    r1 = (ca + k * (1 - ca)) * r0 + (k * (1 - ca) - s3 * sa) * g0 + (k * (1 - ca) + s3 * sa) * b0
-    g1 = (k * (1 - ca) + s3 * sa) * r0 + (ca + k * (1 - ca)) * g0 + (k * (1 - ca) - s3 * sa) * b0
-    b1 = (k * (1 - ca) - s3 * sa) * r0 + (k * (1 - ca) + s3 * sa) * g0 + (ca + k * (1 - ca)) * b0
-    w = torch.stack([r1, g1, b1], 1).clamp(0, 1)
+    w = color_jitter(v, b, c, s, ang)
     v = torch.where(jit, w, v)
     # greyscale with p=0.2
     gr = (torch.rand(B, generator=g) < 0.2).to(dev)[:, None, None, None]
@@ -148,9 +137,14 @@ def simclr_view(x, g, size=224):
     return torch.where(gr, gv, v)
 
 
+def _lora_b_sum(bb):
+    """Sum of |lora_B|, zero until the LoRA weights have been updated."""
+    return sum(float(t.detach().abs().sum()) for n, t in bb.named_parameters() if "lora_B" in n)
+
+
 def adapt_party(imgs_uint8, idx, seed, recipe, config=None, size=224, max_steps=None, grad_ckpt=True):
     from pe_common import DEV, seed_all
-    from s33_milk_unsup_adapt import _nt_xent, _scaler
+    from s33_milk_unsup_adapt import _nt_xent
 
     seed_all(seed)
     if DEV.type == "cuda":
@@ -167,7 +161,7 @@ def adapt_party(imgs_uint8, idx, seed, recipe, config=None, size=224, max_steps=
     warm = max(1, round(0.1 * total))
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda st: (st + 1) / warm if st < warm else 0.5 * (1 + math.cos(math.pi * min(1.0, (st - warm) / max(1, total - warm)))))
-    sc, g = _scaler(), torch.Generator().manual_seed(seed)
+    sc, g = amp_scaler(), torch.Generator().manual_seed(seed)
     t0, steps, skipped, logs = time.time(), 0, 0, []
     bb.train(), proj.train()
     for ep in range(epochs):
@@ -223,7 +217,7 @@ def run_adapt(parties, epochs):
     quads, y, ntr = load_quadrants()
     idx = np.arange(ntr)  # training images only; the 10k test images are never seen during adaptation
     diag_path = os.path.join(OUTD, "cifar100_ssl_adapt_logs.json")
-    diags = json.load(open(diag_path)) if os.path.exists(diag_path) else {}
+    diags = read_json(diag_path)
     for p in parties:
         h = _hash(p, recipe)
         fp = _feat_path(p, h)
@@ -231,7 +225,7 @@ def run_adapt(parties, epochs):
             continue
         print(f"[adapt] {p} recipe={recipe}", flush=True)
         bb, dg = adapt_party(quads[p], idx, seed=_seed(p), recipe=recipe)
-        moved = sum(float(t.detach().abs().sum()) for n, t in bb.named_parameters() if "lora_B" in n)
+        moved = _lora_b_sum(bb)
         assert moved > 0, "LoRA B did not move"
         dg["lora_B_abs_sum"] = moved
         a = extract_clean(bb, quads[p])
@@ -241,7 +235,7 @@ def run_adapt(parties, epochs):
 
         dg.update(hash=h, recipe=recipe, seed=_seed(p), aug=AUG_VERSION, n_adapt=int(len(idx)), torch=torch.__version__,
                   transformers=transformers.__version__, peft=peft.__version__)
-        diags = json.load(open(diag_path)) if os.path.exists(diag_path) else {}
+        diags = read_json(diag_path)
         diags[p] = dg
         atomic_json(diag_path, diags)
         print(f"[adapt] {p} done {dg['secs']:.0f}s mem={dg['peak_mem_gb']:.1f}G -> {fp}", flush=True)
@@ -300,8 +294,7 @@ def analysis(rdir):
     out["comp_gain_ssl"] = out["4q"]["ssl"] - out["1q"]["ssl"]
     out["reading"] = "recovers most of the gain" if out["4q"]["recovered_share"] >= 0.5 else "recovers less than half of the gain"
     print(json.dumps(out, indent=1))
-    with open(os.path.join(rdir, "cifar100_ssl_analysis.json"), "w") as fh:
-        json.dump(out, fh, indent=1)
+    atomic_json(os.path.join(rdir, "cifar100_ssl_analysis.json"), out)
     return out
 
 
@@ -317,8 +310,7 @@ def check():
     rec = dict(RECIPE, epochs=1, bs=8)
     bb, dg = adapt_party(imgs, np.arange(16), seed=0, recipe=rec, config=cfg, size=32, grad_ckpt=False)
     assert dg["steps"] == 2, dg
-    moved = sum(float(p.detach().abs().sum()) for n, p in bb.named_parameters() if "lora_B" in n)
-    assert moved > 0, "LoRA B did not move"
+    assert _lora_b_sum(bb) > 0, "LoRA B did not move"
     a = extract_clean(bb, imgs, size=32)
     assert a.shape == (20, 32) and a.dtype == np.float16
     print("check OK", dg["logs"])
@@ -330,7 +322,7 @@ def smoke(steps=30):
 
     quads, _, ntr = load_quadrants()
     bb, dg = adapt_party(quads["q3"], np.arange(ntr), seed=0, recipe=RECIPE, max_steps=steps)
-    dg["lora_B_abs_sum"] = sum(float(t.detach().abs().sum()) for n, t in bb.named_parameters() if "lora_B" in n)
+    dg["lora_B_abs_sum"] = _lora_b_sum(bb)
     dg["secs_per_step"] = dg["secs"] / max(1, dg["steps"])
     dg["est_hours_per_party"] = dg["secs_per_step"] * RECIPE["epochs"] * (ntr // RECIPE["bs"]) / 3600
     assert dg["steps"] == steps and dg["lora_B_abs_sum"] > 0, dg

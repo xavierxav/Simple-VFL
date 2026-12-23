@@ -5,13 +5,12 @@ Reuses the cache of s12 (f7_{name}_{split}.npy, [N, 16, d]).  Every feature is s
   python s18_vb_combo.py   -> vb224_combo.json
 """
 
-import json
 import os
 
 import numpy as np
 import torch
 
-from pe_common import DEV, evaluate_all, fmt, save_json, split_val, summarize, train_head
+from pe_common import DEV, evaluate_all, fmt, load_json, save_json, split_val, summarize, train_head
 
 CACHE = os.environ.get("PE_CACHE", "/content/cache/vb")
 SETS = [["dinov2_g_224"], ["clip_l14_224"], ["clip_b16_224"], ["dinov2_b_224"],
@@ -22,8 +21,7 @@ def main():
     ytr = torch.from_numpy(np.load(f"{CACHE}/labels_train.npy")).to(DEV)
     yte = torch.from_numpy(np.load(f"{CACHE}/labels_test.npy")).to(DEV)
     C = int(ytr.max()) + 1
-    path = os.path.join(os.environ.get("PE_OUT", "/content/results"), "vb224_combo.json")
-    res = json.load(open(path)) if os.path.exists(path) else {}
+    res = load_json("vb224_combo.json")
     for names in SETS:
         key = "+".join(names)
         if key in res or not all(os.path.exists(f"{CACHE}/f7_{n}_test.npy") for n in names):

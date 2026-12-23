@@ -27,22 +27,16 @@ encoder has no features.
 """
 
 import argparse
-import json
 import os
 
 import numpy as np
 import torch
 import torch.nn as nn
 
-from pe_common import DEV, OUT, fmt, metrics_from_proba, predict_proba, save_json, seed_all, summarize, train_head
+from pe_common import DEV, fmt, load_json, metrics_from_proba, party_quantizer, predict_proba, save_json, seed_all, summarize, train_head
 
 BITS = (16, 8, 4, 2, 1)
 DIMS = (512, 256, 128, 64, 32, 16)  # E7 grid below the full dimension (s9_controls.e7)
-
-
-def load_json(name):
-    p = os.path.join(OUT, name)
-    return json.load(open(p)) if os.path.exists(p) else {}
 
 
 def grid_dims(D):
@@ -87,7 +81,6 @@ def select_nested(grid, key):
 def cached_compressor(d, bits, cache):
     """s2_vertibench_heads.make_compressor(d, bits) with the per-party SVD of each seed's training rows computed once
     and reused for every (d, bits) of the grid (cache: (seed, party) -> (mean, top rows of Vh)); same projection."""
-    from s2_vertibench_heads import party_quantizer as pq
 
     def prep(Xtr, Xva, Xt, seed):
         D = Xtr.shape[-1]
@@ -107,7 +100,7 @@ def cached_compressor(d, bits, cache):
             if bits == 16:
                 qf = lambda Z: Z.half().float()  # noqa: E731
             elif bits < 16:
-                qf = pq(Ztr, bits)
+                qf = party_quantizer(Ztr, bits)
             else:
                 qf = lambda Z: Z  # noqa: E731
             for o, X in zip(outs, (Xtr, Xva, Xt)):
@@ -184,20 +177,6 @@ def vb(encoders, out_name):
 
 
 # ================================================================== B: MILK10k
-def party_quantizer(Ztr, bits):
-    """Identical to s2_vertibench_heads.party_quantizer (s2 loads the VertiBench labels at import)."""
-    lo = torch.quantile(Ztr, 0.01, dim=0)
-    hi = torch.quantile(Ztr, 0.99, dim=0)
-    L = 2**bits
-    step = (hi - lo).clamp_min(1e-6) / L
-
-    def q(Z):
-        i = ((Z - lo) / step).floor().clamp(0, L - 1)
-        return lo + (i + 0.5) * step
-
-    return q
-
-
 class PartyPCA:
     """s19_milk_reg.pca (centre, SVD of the training rows, project, divide by the training std of each component) with
     the SVD computed once per party and fold and reused for every k; k = D: s11_milk10k.zscore (the main head)."""

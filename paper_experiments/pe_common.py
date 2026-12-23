@@ -70,10 +70,6 @@ def auc_macro_ovr(y, proba):
     return float(roc_auc_score(y, proba, multi_class="ovr", average="macro"))
 
 
-def _fwd(model, x, mask_fn=None):
-    return model(x if mask_fn is None else mask_fn(x))
-
-
 @torch.no_grad()
 def predict_proba(model, X, bs=2048, transform=None):
     model.eval()
@@ -188,11 +184,6 @@ def train_head(
     return model
 
 
-def mean_std(vals):
-    a = np.asarray(vals, dtype=float)
-    return float(a.mean()), float(a.std(ddof=0))
-
-
 def summarize(runs):
     """runs: list of dict(acc, auc[, f1, bacc]) -> dict with mean/std (sample std) in percent + raw lists."""
     out = {"n": len(runs)}
@@ -201,6 +192,12 @@ def summarize(runs):
             v = [r[k] * 100 for r in runs]
             out[k], out[k + "_std"], out[k + "s"] = float(np.mean(v)), float(np.std(v, ddof=1)) if len(v) > 1 else 0.0, v
     return out
+
+
+def load_json(name):
+    """$PE_OUT/name, or {} if it does not exist yet (stages resume from their own results)."""
+    path = os.path.join(OUT, name)
+    return json.load(open(path)) if os.path.exists(path) else {}
 
 
 def save_json(name, obj):
@@ -225,6 +222,42 @@ def split_val(n, seed, frac=0.15, y=None):
     idx = np.arange(n)
     tr, va = train_test_split(idx, test_size=frac, random_state=seed, stratify=y)
     return tr, va
+
+
+def class_weights(y, n):
+    """Inverse class frequencies of the labels y (n classes), as a list."""
+    c = np.bincount(y, minlength=n).astype(float)
+    return (c.sum() / (n * np.maximum(c, 1))).tolist()
+
+
+def party_quantizer(Ztr, bits):
+    """Scalar quantiser of one party: 2**bits levels per coordinate between the 1 % and 99 % training quantiles."""
+    lo = torch.quantile(Ztr, 0.01, dim=0)
+    hi = torch.quantile(Ztr, 0.99, dim=0)
+    L = 2**bits
+    step = (hi - lo).clamp_min(1e-6) / L
+
+    def q(Z):
+        i = ((Z - lo) / step).floor().clamp(0, L - 1)
+        return lo + (i + 0.5) * step
+
+    return q
+
+
+def psnr(x, y):
+    return 10 * torch.log10(1.0 / F.mse_loss(x, y, reduction="none").mean((1, 2, 3)).clamp_min(1e-10))
+
+
+def ssim(x, y, win=11, sigma=1.5):
+    g = torch.exp(-((torch.arange(win, device=x.device) - win // 2) ** 2) / (2 * sigma**2))
+    g = (g / g.sum())[:, None]
+    k = (g @ g.T)[None, None].repeat(3, 1, 1, 1)
+    f = lambda t: F.conv2d(t, k, groups=3)  # noqa: E731
+    mx, my = f(x), f(y)
+    sxx, syy, sxy = f(x * x) - mx**2, f(y * y) - my**2, f(x * y) - mx * my
+    c1, c2 = 0.01**2, 0.03**2
+    s = ((2 * mx * my + c1) * (2 * sxy + c2)) / ((mx**2 + my**2 + c1) * (sxx + syy + c2))
+    return s.mean((1, 2, 3))
 
 
 def robust_download(url, path, min_bytes=1):

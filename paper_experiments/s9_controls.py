@@ -24,16 +24,14 @@ import torch.nn.functional as F
 from scipy.stats import binomtest
 
 from pe_common import DEV, evaluate, evaluate_all, fmt, predict_proba, save_json, seed_all, split_val, summarize, train_head
+from s7_vb_encoders import MEAN, STD
+from s7_vb_encoders import load_feats as feats
 
 CACHE = os.environ.get("PE_CACHE", "/content/cache/vb")
 SEEDS = [0, 1, 2, 3, 4]
 ytr = torch.from_numpy(np.load(f"{CACHE}/labels_train.npy")).to(DEV)
 yte = torch.from_numpy(np.load(f"{CACHE}/labels_test.npy")).to(DEV)
 NCLS = int(ytr.max()) + 1
-
-
-def feats(name):
-    return [torch.from_numpy(np.load(f"{CACHE}/f7_{name}_{s}.npy")).to(DEV).float() for s in ("train", "test")]
 
 
 def splits(s):
@@ -246,8 +244,6 @@ def e6():
 
         subprocess.run(f"{sys.executable} -m pip install -q torchgeo", shell=True)
         from torchgeo.models import ViTSmall16_Weights, vit_small_patch16_224
-
-        from s7_vb_encoders import MEAN, STD
 
         model = vit_small_patch16_224(weights=ViTSmall16_Weights.SENTINEL2_ALL_DINO, num_classes=0).to(DEV).eval()  # pooled CLS features
         m, s = MEAN.to(DEV)[None, :, None, None], STD.to(DEV)[None, :, None, None]

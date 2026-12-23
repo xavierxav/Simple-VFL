@@ -15,6 +15,7 @@ import torch.nn as nn
 
 import pe_common
 from pe_common import DEV, evaluate_all, fmt, save_json, split_val, summarize, train_head
+from s7_vb_encoders import load_feats as feats
 
 CACHE = os.environ.get("PE_CACHE", "/content/cache/vb")
 ytr = torch.from_numpy(np.load(f"{CACHE}/labels_train.npy")).to(DEV)
@@ -47,17 +48,17 @@ class PoolHead(nn.Module):
         return self.mlp((w[..., None] * z).sum(1))
 
 
-def feats(name):
-    return [torch.from_numpy(np.load(f"{CACHE}/f7_{name}_{s}.npy")).to(DEV).float() for s in ("train", "test")]
-
-
-def run(Xtr, Xte, arch, test_mask=None, seeds=range(5)):
+def run(Xtr, Xte, arch, test_mask=None, prep=None):
     runs = []
-    for s in seeds:
+    for s in range(5):
         tr, va = split_val(len(ytr), s, 0.15, ytr.cpu().numpy())
         tr, va = torch.from_numpy(tr).to(DEV), torch.from_numpy(va).to(DEV)
-        m = train_head(Xtr[tr], ytr[tr], Xtr[va], ytr[va], NCLS, arch=arch, seed=s)
-        T = Xte if test_mask is None else Xte * test_mask
+        A, V, T = Xtr[tr], Xtr[va], Xte
+        if prep is not None:  # fitted on the training rows
+            A, V, T = prep(A, V, T, s)
+        if test_mask is not None:
+            T = T * test_mask
+        m = train_head(A, ytr[tr], V, ytr[va], NCLS, arch=arch, seed=s)
         runs.append(evaluate_all(m, T, yte))
     return summarize(runs)
 
@@ -90,14 +91,7 @@ def main():
     Xtr, Xte = feats(main_name)
     comp = s2.make_compressor(64, 32)
     for arch in ("mlp2", "mean"):
-        runs = []
-        for s in range(5):
-            tr, va = split_val(len(ytr), s, 0.15, ytr.cpu().numpy())
-            tr, va = torch.from_numpy(tr).to(DEV), torch.from_numpy(va).to(DEV)
-            A, V, T = comp(Xtr[tr], Xtr[va], Xte, s)
-            m = train_head(A, ytr[tr], V, ytr[va], NCLS, arch=arch, seed=s)
-            runs.append(evaluate_all(m, T, yte))
-        res["official"][f"{main_name}_pca64/{arch}"] = summarize(runs)
+        res["official"][f"{main_name}_pca64/{arch}"] = run(Xtr, Xte, arch, prep=comp)
         print("pca64", arch, fmt(res["official"][f"{main_name}_pca64/{arch}"]), flush=True)
     # missing parties at inference (no imputation needed for the pooling heads)
     gen = torch.Generator(device="cpu").manual_seed(7)

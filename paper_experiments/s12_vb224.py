@@ -13,10 +13,9 @@ import time
 import numpy as np
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
-from pe_common import DEV, evaluate_all, fmt, save_json, split_val, summarize, train_head
-from s7_vb_encoders import prep
+from pe_common import DEV, evaluate_all, fmt, load_json, save_json, split_val, summarize, train_head
+from s7_vb_encoders import load_feats, prep
 
 CACHE = os.environ.get("PE_CACHE", "/content/cache/vb")
 NAMES = ["dinov2_g_224", "clip_l14_224", "dinov2_l_224", "dinov2_b_224", "dinov2_s_224", "clip_b16_224", "siglip_b16_224",
@@ -111,7 +110,7 @@ def heads(names):
     for name in names:
         if not os.path.exists(f"{CACHE}/f7_{name}_test.npy"):
             continue
-        Xtr, Xte = [torch.from_numpy(np.load(f"{CACHE}/f7_{name}_{s}.npy")).to(DEV).float() for s in ("train", "test")]
+        Xtr, Xte = load_feats(name)
         out[name] = {"dim": int(Xtr.shape[-1])}
         for arch in ("mlp2", "linear"):
             runs = []
@@ -125,10 +124,7 @@ def heads(names):
 
 
 def main():
-    import json
-
-    path = os.path.join(os.environ.get("PE_OUT", "/content/results"), "vb224_encoders.json")
-    res = json.load(open(path)) if os.path.exists(path) else {}
+    res = load_json("vb224_encoders.json")
     cost = extract(NAMES)
     res.setdefault("cost", {}).update(cost)
     res["cost"]["vertibench_resnet18_bottom_158px"] = {"flops_per_image": vertibench_bottom_flops(), "params": 11_250_000}

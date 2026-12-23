@@ -14,6 +14,7 @@ frozen CLIP-B/16 and CLIP-L/14, evaluating checkpoints on clean frozen features.
 """
 
 import argparse
+import functools
 import json
 import os
 import sys
@@ -23,7 +24,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from pe_utils import amp, atomic_json, atomic_npz, nb_test  # noqa: E402
+from pe_utils import amp, atomic_json, atomic_npz, nb_test, read_json  # noqa: E402
 RES = os.path.join(HERE, "..", "paper_results")
 OUTD = os.environ.get("PE_OUT", "/content/results")
 
@@ -44,9 +45,10 @@ def _make_top(in_dim, n_cls):
     return nn.Sequential(nn.Linear(in_dim, 1000), nn.BatchNorm1d(1000), nn.ReLU(), nn.Linear(1000, n_cls))
 
 
-def _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, n_cls, epochs, bs, seed, class_weight=None):
+def _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, n_cls, epochs, bs, seed, class_weight=None, parties=None):
     """Distributional-parity top training recipe matching LoRA split learning (s28/s29/s30):
     AdamW(lr=1e-3, wd=1e-4), OneCycleLR(pct_start=0.15), NO feature z-score, unweighted val-loss checkpoint.
+    X_aug [E, N, K, d] holds the augmented views, X_clean [N, K, d] the clean features; `parties` selects some of the K.
     """
     import copy
     import torch
@@ -54,7 +56,7 @@ def _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, n_cls, epochs, bs, see
     from pe_common import DEV, metrics_from_proba, seed_all
 
     seed_all(seed)
-    K, d = X_clean.shape[1], X_clean.shape[2]
+    K, d = X_clean.shape[1] if parties is None else len(parties), X_clean.shape[2]
     top = _make_top(K * d, n_cls).to(DEV)
     opt = torch.optim.AdamW(top.parameters(), lr=1e-3, weight_decay=1e-4)
     spe = _n_steps(len(tr), bs)
@@ -62,8 +64,14 @@ def _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, n_cls, epochs, bs, see
     w = None if class_weight is None else torch.tensor(class_weight, dtype=torch.float32, device=DEV)
     yt = torch.as_tensor(y, device=DEV)
     g = torch.Generator().manual_seed(seed)
-    X_va = torch.as_tensor(X_clean[va], device=DEV).float().flatten(1)
-    X_te = torch.as_tensor(X_clean[te], device=DEV).float().flatten(1)
+    def clean(idx):
+        x = X_clean[idx] if parties is None else X_clean[idx][:, parties]
+        return torch.as_tensor(x, device=DEV).float().flatten(1)
+
+    X_va, X_te = clean(va), clean(te)
+
+    def logits(X):
+        return torch.cat([top(X[i : i + 1024]) for i in range(0, len(X), 1024)])
 
     best, best_state, log, t0 = float("inf"), None, [], time.time()
     step = 0
@@ -72,6 +80,8 @@ def _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, n_cls, epochs, bs, see
         perm = tr[torch.randperm(len(tr), generator=g).numpy()]
         tot, n = 0.0, 0
         view_ep = X_aug[ep % len(X_aug)]
+        if parties is not None:
+            view_ep = np.asarray(view_ep[:, parties])
         for i in range(0, len(perm), bs):
             idx = perm[i : i + bs]
             if len(idx) < 2:
@@ -88,10 +98,7 @@ def _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, n_cls, epochs, bs, see
             n += len(idx)
         top.eval()
         with torch.no_grad():
-            lv = []
-            for i in range(0, len(X_va), 1024):
-                lv.append(top(X_va[i : i + 1024]))
-            vl = F.cross_entropy(torch.cat(lv), yt[va]).item()
+            vl = F.cross_entropy(logits(X_va), yt[va]).item()
         rec = {"epoch": ep + 1, "step": step, "lr": last_lr, "train_loss": tot / max(n, 1), "val_loss": vl, "secs": time.time() - t0}
         if vl < best:
             best = vl
@@ -102,10 +109,32 @@ def _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, n_cls, epochs, bs, see
     top.load_state_dict(best_state)
     top.eval()
     with torch.no_grad():
-        lt = [top(X_te[i : i + 1024]) for i in range(0, len(X_te), 1024)]
-        p = F.softmax(torch.cat(lt), 1).cpu().numpy()
+        p = F.softmax(logits(X_te), 1).cpu().numpy()
     m = {k: float(v) * 100 for k, v in metrics_from_proba(y[te], p).items()}
     return m, p, log, time.time() - t0
+
+
+def _is_done(path):
+    """The fold's json says done and its probabilities exist; an unreadable json counts as not done."""
+    try:
+        return bool(read_json(path).get("done")) and os.path.exists(path.replace(".json", "_probs.npz"))
+    except (OSError, ValueError):
+        return False
+
+
+def _upload_bytes(epochs, n_tr, n_va, n_te, n_parties, d):
+    """fp16 payloads: E augmented training views, one clean validation view, one clean test view."""
+    b_tr = epochs * n_tr * n_parties * d * 2
+    b_va = n_va * n_parties * d * 2
+    b_te = n_te * n_parties * d * 2
+    return {
+        "bytes_train_aug_upload": int(b_tr),
+        "bytes_val_clean_upload": int(b_va),
+        "bytes_test_inference": int(b_te),
+        "bytes_train_val_total": int(b_tr + b_va),
+        "bytes_total_with_test": int(b_tr + b_va + b_te),
+        "bytes_per_train_sample": float((b_tr + b_va) / n_tr),
+    }
 
 
 # ------------------------------------------------------------------ VertiBench
@@ -182,7 +211,7 @@ def vb_extract(encoders, aug_seeds):
         torch.cuda.empty_cache() if DEV.type == "cuda" else None
 
 
-def vb_run(fold_ids, include_seed1=True):
+def vb_run(fold_ids):
     import torch
     from pe_common import DEV, metrics_from_proba, predict_proba, summarize, train_head
     from s26_vb_sitefolds import CACHE, K, all_labels, group_val, load_folds
@@ -218,38 +247,27 @@ def vb_run(fold_ids, include_seed1=True):
         ("clip_l14_e10", "clip_l14", 10, 0),
         ("clip_l14_e5", "clip_l14", 5, 0),
     ]
-    if include_seed1 and os.path.exists(f"{CACHE}/faug_vb_aug10_clip_l14_s1.npy"):
+    if os.path.exists(f"{CACHE}/faug_vb_aug10_clip_l14_s1.npy"):
         runs_cfg.append(("clip_l14_e5_s1", "clip_l14", 5, 1))
 
-    loaded = {}
+    load_clean = functools.cache(np.load)
     for tag, enc, epochs, aug_sd in runs_cfg:
         clean_p = f"{CACHE}/faug_vb_clean_{enc}.npy"
         aug_p = f"{CACHE}/faug_vb_aug10_{enc}_s{aug_sd}.npy"
         if not (os.path.exists(clean_p) and os.path.exists(aug_p)):
             print(f"skip {tag}: missing cache {clean_p} or {aug_p}", flush=True)
             continue
-        if enc not in loaded:
-            loaded[enc] = {"clean": np.load(clean_p)}
-        if aug_sd not in loaded[enc]:
-            loaded[enc][aug_sd] = np.load(aug_p, mmap_mode="r")
-        X_clean = loaded[enc]["clean"]
-        X_aug = loaded[enc][aug_sd]
+        X_clean = load_clean(clean_p)
+        X_aug = np.load(aug_p, mmap_mode="r")
         d = X_clean.shape[-1]
         for f in fold_ids:
             path = os.path.join(OUTD, f"vb_site_faug_{tag}_f{f}.json")
-            pz = path.replace(".json", "_probs.npz")
-            try:
-                if os.path.exists(path) and json.load(open(path)).get("done") and os.path.exists(pz):
-                    continue
-            except (OSError, ValueError):
-                pass
+            if _is_done(path):
+                continue
             tr_all, te = np.where(fold != f)[0], np.where(fold == f)[0]
             tr, va = group_val(tr_all, y, group, f)
             m, p, log, secs = _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, 4, epochs=epochs, bs=32, seed=f)
-            b_tr = epochs * len(tr) * 16 * d * 2
-            b_va = len(va) * 16 * d * 2
-            b_te = len(te) * 16 * d * 2
-            atomic_npz(pz, te=te, y=y[te], p=p.astype(np.float32))
+            atomic_npz(path.replace(".json", "_probs.npz"), te=te, y=y[te], p=p.astype(np.float32))
             info = {
                 "tag": tag,
                 "encoder": enc,
@@ -260,12 +278,7 @@ def vb_run(fold_ids, include_seed1=True):
                 "batch_size": 32,
                 "lr_top": 1e-3,
                 "messages_train": 1,
-                "bytes_train_aug_upload": int(b_tr),
-                "bytes_val_clean_upload": int(b_va),
-                "bytes_test_inference": int(b_te),
-                "bytes_train_val_total": int(b_tr + b_va),
-                "bytes_total_with_test": int(b_tr + b_va + b_te),
-                "bytes_per_train_sample": float((b_tr + b_va) / len(tr)),
+                **_upload_bytes(epochs, len(tr), len(va), len(te), 16, d),
                 "secs": secs,
                 "log": log,
                 "metrics": m,
@@ -320,12 +333,12 @@ def ws_extract(encoders, aug_seeds):
             torch.cuda.empty_cache() if DEV.type == "cuda" else None
 
 
-def ws_run(fold_ids, include_seed1=True):
+def ws_run(fold_ids):
     from s28_ws_parity import C, ROOT, cw, labels_folds, split_idx
 
     y, f, _ = labels_folds()
     runs_cfg = [("clip_b16", "clip_b16", 0), ("clip_l14", "clip_l14", 0)]
-    if include_seed1 and os.path.exists(f"{ROOT}/faug_ws_clip_l14_s1.npy"):
+    if os.path.exists(f"{ROOT}/faug_ws_clip_l14_s1.npy"):
         runs_cfg.append(("clip_l14_s1", "clip_l14", 1))
 
     clean_cache = {}
@@ -344,18 +357,12 @@ def ws_run(fold_ids, include_seed1=True):
         d = X_clean.shape[-1]
         for k in fold_ids:
             path = os.path.join(OUTD, f"ws_par_faug_{tag}_f{k}.json")
-            pz = path.replace(".json", "_probs.npz")
-            try:
-                if os.path.exists(path) and json.load(open(path)).get("done") and os.path.exists(pz):
-                    continue
-            except (OSError, ValueError):
-                pass
+            if _is_done(path):
+                continue
             tr, va, te = split_idx(f, k)
             m, p, log, secs = _train_top_same_recipe(X_aug, X_clean, y, tr, va, te, C, epochs=10, bs=64, seed=k, class_weight=cw(y, tr))
-            b_tr = 10 * len(tr) * 2 * d * 2
-            b_va = len(va) * 2 * d * 2
-            b_te = len(te) * 2 * d * 2
-            atomic_npz(pz, te=te, y=y[te], final=p.astype(np.float32))
+            atomic_npz(path.replace(".json", "_probs.npz"), te=te, y=y[te], final=p.astype(np.float32))
+            sent = _upload_bytes(10, len(tr), len(va), len(te), 2, d)
             info = {
                 "tag": tag,
                 "encoder": enc,
@@ -366,13 +373,12 @@ def ws_run(fold_ids, include_seed1=True):
                 "batch_size": 64,
                 "lr_top": 1e-3,
                 "messages_train": 1,
-                "bytes": {"train_aug_upload": int(b_tr), "val_clean_upload": int(b_va), "test": int(b_te)},
-                "bytes_train_aug_upload": int(b_tr),
-                "bytes_val_clean_upload": int(b_va),
-                "bytes_test_inference": int(b_te),
-                "bytes_train_val_total": int(b_tr + b_va),
-                "bytes_total_with_test": int(b_tr + b_va + b_te),
-                "bytes_per_train_sample": float((b_tr + b_va) / len(tr)),
+                "bytes": {
+                    "train_aug_upload": sent["bytes_train_aug_upload"],
+                    "val_clean_upload": sent["bytes_val_clean_upload"],
+                    "test": sent["bytes_test_inference"],
+                },
+                **sent,
                 "secs": secs,
                 "log": log,
                 "final": m,
@@ -383,25 +389,23 @@ def ws_run(fold_ids, include_seed1=True):
 
 
 # ------------------------------------------------------------------ analysis (CPU)
-def _per_fold_scores(y, fold, P, n_cls):
+def _macro_f1(y, pred, n_cls):
     from sklearn.metrics import f1_score
 
-    P = P[None] if P.ndim == 2 else P
+    return 100.0 * float(f1_score(y, pred, average="macro", labels=np.arange(n_cls), zero_division=0))
+
+
+def _per_fold_scores(y, fold, P, n_cls):
+    """Accuracy and macro-F1 of each fold, averaged over the seeds of P [seeds, N, classes]."""
     acc, f1 = [], []
     for k in range(5):
         m = fold == k
-        a = [100.0 * float(np.mean(p[m].argmax(1) == y[m])) for p in P]
-        f = [100.0 * float(f1_score(y[m], p[m].argmax(1), average="macro", labels=np.arange(n_cls), zero_division=0)) for p in P]
-        acc.append(np.mean(a))
-        f1.append(np.mean(f))
+        acc.append(np.mean([100.0 * float(np.mean(p[m].argmax(1) == y[m])) for p in P]))
+        f1.append(np.mean([_macro_f1(y[m], p[m].argmax(1), n_cls) for p in P]))
     return np.array(acc), np.array(f1)
 
 
 def _site_bootstrap(y, group, Pa, Pb, n_cls, n_draws=10000):
-    from sklearn.metrics import f1_score
-
-    Pa = Pa[None] if Pa.ndim == 2 else Pa
-    Pb = Pb[None] if Pb.ndim == 2 else Pb
     pa = Pa.argmax(2)
     pb = Pb.argmax(2)
     rng = np.random.default_rng(0)
@@ -415,7 +419,7 @@ def _site_bootstrap(y, group, Pa, Pb, n_cls, n_draws=10000):
     ba = np.array([da[ix].mean() * 100.0 for ix in draws])
 
     def mf1(pred, ix):
-        return np.mean([f1_score(y[ix], pred[s, ix], average="macro", labels=np.arange(n_cls), zero_division=0) * 100.0 for s in range(len(pred))])
+        return np.mean([_macro_f1(y[ix], pred[s, ix], n_cls) for s in range(len(pred))])
 
     f1_a = mf1(pa, np.arange(len(y)))
     f1_b = mf1(pb, np.arange(len(y)))
@@ -432,8 +436,49 @@ def _site_bootstrap(y, group, Pa, Pb, n_cls, n_draws=10000):
     }
 
 
+def _add_fold_probs(P_all, rdir, runs, key, fold, n_cls):
+    """Out-of-fold probabilities [1, N, classes] of each (name, file prefix) run whose five folds are all done."""
+    for name, prefix in runs:
+        P = np.zeros((len(fold), n_cls), np.float32)
+        for k in range(5):
+            jp = os.path.join(rdir, f"{prefix}_f{k}.json")
+            pz = jp.replace(".json", "_probs.npz")
+            if not (read_json(jp).get("done") and os.path.exists(pz)):
+                break
+            q = np.load(pz)
+            assert (q["te"] == np.flatnonzero(fold == k)).all()
+            P[q["te"]] = q[key].astype(np.float32)
+        else:
+            P_all[name] = P[None]
+
+
+def _compare(y, fold, group, P_all, pairs, n_cls, with_oof_f1=False):
+    """Scores of every method, then site bootstrap and fold-level tests of the pre-specified pairs."""
+    out = {"methods": {}, "comparisons": {}}
+    pf = {}
+    for name, P in P_all.items():
+        acc_f, f1_f = _per_fold_scores(y, fold, P, n_cls)
+        pf[name] = (acc_f, f1_f)
+        ca = (P.argmax(2) == y).mean(0)
+        out["methods"][name] = {
+            "oof_acc": float(ca.mean() * 100.0),
+            **({"oof_f1": _macro_f1(y, P[0].argmax(1), n_cls)} if with_oof_f1 else {}),
+            "fold_acc_mean": float(acc_f.mean()),
+            "fold_f1_mean": float(f1_f.mean()),
+            "fold_acc": [round(float(x), 3) for x in acc_f],
+            "fold_f1": [round(float(x), 3) for x in f1_f],
+        }
+    for a, b in pairs:
+        if a in P_all and b in P_all:
+            out["comparisons"][f"{a}_vs_{b}"] = {
+                "site_bootstrap": _site_bootstrap(y, group, P_all[a], P_all[b], n_cls),
+                "fold_level": {"acc": nb_test(pf[a][0] - pf[b][0]), "f1": nb_test(pf[a][1] - pf[b][1])},
+            }
+    return out
+
+
 def analysis(rdir):
-    from s26_vb_sitefolds import K, load_folds
+    from s26_vb_sitefolds import load_folds
     from s28_ws_parity import C as WS_C, labels_folds as ws_labels_folds, sites as ws_sites
 
     # --- VertiBench
@@ -449,20 +494,7 @@ def analysis(rdir):
             zb = np.load(up_b)
             assert (zb["fold"] == fold).all()
             P_vb["upload_clip_b16"] = zb["P"].astype(np.float32)
-
-        def load_vb_folds(prefix, key="p"):
-            P = np.zeros((len(y), 4), np.float32)
-            for k in range(K):
-                jp = os.path.join(rdir, f"{prefix}_f{k}.json")
-                pz = jp.replace(".json", "_probs.npz")
-                if not (os.path.exists(jp) and json.load(open(jp)).get("done") and os.path.exists(pz)):
-                    return None
-                q = np.load(pz)
-                assert (q["te"] == np.flatnonzero(fold == k)).all()
-                P[q["te"]] = q[key].astype(np.float32)
-            return P[None]
-
-        for name, prefix in (
+        runs = (
             ("lora_clip_b16", "vb_site_lora"),
             ("lora_clip_l14_e10", "vb_site_lora_l14"),
             ("lora_clip_l14_e5", "vb_site_lora_l14_lr1e-4_e5"),
@@ -470,24 +502,8 @@ def analysis(rdir):
             ("faug_clip_l14_e10", "vb_site_faug_clip_l14_e10"),
             ("faug_clip_l14_e5", "vb_site_faug_clip_l14_e5"),
             ("faug_clip_l14_e5_s1", "vb_site_faug_clip_l14_e5_s1"),
-        ):
-            arr = load_vb_folds(prefix)
-            if arr is not None:
-                P_vb[name] = arr
-
-        vb_out = {"methods": {}, "comparisons": {}}
-        pf = {}
-        for name, P in P_vb.items():
-            acc_f, f1_f = _per_fold_scores(y, fold, P, 4)
-            pf[name] = (acc_f, f1_f)
-            ca = (P.argmax(2) == y).mean(0)
-            vb_out["methods"][name] = {
-                "oof_acc": float(ca.mean() * 100.0),
-                "fold_acc_mean": float(acc_f.mean()),
-                "fold_f1_mean": float(f1_f.mean()),
-                "fold_acc": [round(float(x), 3) for x in acc_f],
-                "fold_f1": [round(float(x), 3) for x in f1_f],
-            }
+        )
+        _add_fold_probs(P_vb, rdir, runs, "p", fold, 4)
         pairs = [
             ("lora_clip_b16", "faug_clip_b16_e10"),
             ("lora_clip_l14_e10", "faug_clip_l14_e10"),
@@ -497,13 +513,7 @@ def analysis(rdir):
             ("faug_clip_b16_e10", "upload_clip_b16"),
             ("faug_clip_l14_e5_s1", "faug_clip_l14_e5"),
         ]
-        for a, b in pairs:
-            if a in P_vb and b in P_vb:
-                sb = _site_bootstrap(y, group, P_vb[a], P_vb[b], 4)
-                vb_out["comparisons"][f"{a}_vs_{b}"] = {
-                    "site_bootstrap": sb,
-                    "fold_level": {"acc": nb_test(pf[a][0] - pf[b][0]), "f1": nb_test(pf[a][1] - pf[b][1])},
-                }
+        vb_out = _compare(y, fold, group, P_vb, pairs, 4)
         atomic_json(os.path.join(rdir, "vb_site_faug_analysis.json"), vb_out)
         print("wrote vb_site_faug_analysis.json", list(vb_out["comparisons"]), flush=True)
 
@@ -517,47 +527,14 @@ def analysis(rdir):
             "upload_clip_b16": zw["clip_b16|spot+s2"].astype(np.float32)[None],
             "upload_clip_l14": zw["clip_l14|spot+s2"].astype(np.float32)[None],
         }
-
-        def load_ws_folds(prefix):
-            P = np.zeros((len(y_ws), WS_C), np.float32)
-            for k in range(5):
-                jp = os.path.join(rdir, f"{prefix}_f{k}.json")
-                pz = jp.replace(".json", "_probs.npz")
-                if not (os.path.exists(jp) and json.load(open(jp)).get("done") and os.path.exists(pz)):
-                    return None
-                q = np.load(pz)
-                assert (q["te"] == np.flatnonzero(f_ws == k)).all()
-                P[q["te"]] = q["final"].astype(np.float32)
-            return P[None]
-
-        for name, prefix in (
+        runs = (
             ("lora_clip_b16", "ws_par_split_clipb_lora"),
             ("lora_clip_l14", "ws_par_split_clipl_lora"),
             ("faug_clip_b16", "ws_par_faug_clip_b16"),
             ("faug_clip_l14", "ws_par_faug_clip_l14"),
             ("faug_clip_l14_s1", "ws_par_faug_clip_l14_s1"),
-        ):
-            arr = load_ws_folds(prefix)
-            if arr is not None:
-                P_ws[name] = arr
-
-        ws_out = {"methods": {}, "comparisons": {}}
-        pf = {}
-        for name, P in P_ws.items():
-            acc_f, f1_f = _per_fold_scores(y_ws, f_ws, P, WS_C)
-            pf[name] = (acc_f, f1_f)
-            ca = (P.argmax(2) == y_ws).mean(0)
-            from sklearn.metrics import f1_score
-
-            oof_f1 = float(f1_score(y_ws, P[0].argmax(1), average="macro", labels=np.arange(WS_C), zero_division=0) * 100.0)
-            ws_out["methods"][name] = {
-                "oof_acc": float(ca.mean() * 100.0),
-                "oof_f1": oof_f1,
-                "fold_acc_mean": float(acc_f.mean()),
-                "fold_f1_mean": float(f1_f.mean()),
-                "fold_acc": [round(float(x), 3) for x in acc_f],
-                "fold_f1": [round(float(x), 3) for x in f1_f],
-            }
+        )
+        _add_fold_probs(P_ws, rdir, runs, "final", f_ws, WS_C)
         pairs = [
             ("lora_clip_b16", "faug_clip_b16"),
             ("lora_clip_l14", "faug_clip_l14"),
@@ -565,21 +542,13 @@ def analysis(rdir):
             ("faug_clip_l14", "upload_clip_l14"),
             ("faug_clip_l14_s1", "faug_clip_l14"),
         ]
-        for a, b in pairs:
-            if a in P_ws and b in P_ws:
-                sb = _site_bootstrap(y_ws, grp_ws, P_ws[a], P_ws[b], WS_C)
-                ws_out["comparisons"][f"{a}_vs_{b}"] = {
-                    "site_bootstrap": sb,
-                    "fold_level": {"acc": nb_test(pf[a][0] - pf[b][0]), "f1": nb_test(pf[a][1] - pf[b][1])},
-                }
+        ws_out = _compare(y_ws, f_ws, grp_ws, P_ws, pairs, WS_C, with_oof_f1=True)
         atomic_json(os.path.join(rdir, "ws_par_faug_analysis.json"), ws_out)
         print("wrote ws_par_faug_analysis.json", list(ws_out["comparisons"]), flush=True)
 
 
 # ------------------------------------------------------------------ check (CPU)
 def check():
-    import torch
-
     # Verify _train_top_same_recipe runs cleanly on synthetic data with bs=32 and bs=64 and handles len(idx)<2
     rng = np.random.default_rng(0)
     N, K, d, C = 100, 4, 16, 4

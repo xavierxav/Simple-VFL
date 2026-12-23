@@ -15,17 +15,14 @@ error, on one complete configuration plus per-operation timings for extrapolatio
 Output: he_heads.json (he_heads_milk.json / he_heads_ws.json on the MILK10k / WorldStrat VMs)
 """
 
-import json
 import os
 import time
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
-from pe_common import DEV, metrics_from_proba, predict_proba, save_json, split_val, train_head
+from pe_common import DEV, class_weights, load_json, metrics_from_proba, predict_proba, save_json, split_val, train_head
 
-OUT = os.environ.get("PE_OUT", "/content/results")
 SIG3 = (0.5, 0.15012, -0.0015930)  # least-squares degree-3 sigmoid on [-8, 8] (Kim et al. 2018)
 
 
@@ -139,8 +136,7 @@ def head_ridge(X, y, tr, va, te, C, metric, balanced):
     Y = np.eye(C)[y] * 2 - 1
     w = None
     if balanced:
-        cnt = np.bincount(y[tr], minlength=C).astype(float)
-        w = (cnt.sum() / (C * np.maximum(cnt, 1)))[y[tr]]
+        w = np.array(class_weights(y[tr], C))[y[tr]]
     best = None
     scale = np.trace(X[tr].T @ X[tr]) / X.shape[1]
     for a in np.logspace(-5, 1, 13):
@@ -186,10 +182,7 @@ def head_polylogistic(X, y, tr, va, te, C, metric, iters=(7, 30), lrs=(0.1, 0.3,
 def head_torch(X, y, tr, va, te, C, arch, seed, balanced):
     Xt = torch.as_tensor(X, dtype=torch.float32, device=DEV)
     yt = torch.as_tensor(y, device=DEV)
-    cw = None
-    if balanced:
-        cnt = np.bincount(y[tr], minlength=C).astype(float)
-        cw = (cnt.sum() / (C * np.maximum(cnt, 1))).tolist()
+    cw = class_weights(y[tr], C) if balanced else None
     m = train_head(Xt[tr], yt[tr], Xt[va], yt[va], C, arch=arch, seed=seed, class_weight=cw)
     return predict_proba(m, Xt[te]).cpu().numpy(), {}
 
@@ -292,8 +285,7 @@ def he_cost(parties, y, tr, d, C, n_time=32):
 def main():
     # one file per VM, so that fetching the results of several VMs into paper_results/ does not overwrite them
     FN = os.environ.get("PE_HE_OUT") or ("he_heads_milk.json" if os.path.isdir("/content/milk") else "he_heads_ws.json" if os.path.isdir("/content/ws2") else "he_heads.json")
-    path = os.path.join(OUT, FN)
-    res = json.load(open(path)) if os.path.exists(path) else {}
+    res = load_json(FN)
     cands = {f"vertibench/{e}": (lambda e=e: ds_vertibench(e)) for e in ("dinov2_g_224", "clip_l14_224")}
     cands.update({f"milk10k/{e}": (lambda e=e: ds_milk(e)) for e in ("dinov2_g", "clip_l14")})
     for p in sorted(__import__("glob").glob(os.path.join(os.environ.get("PE_HE_DS", "/content/he_ds"), "he_ds_*.npz"))):

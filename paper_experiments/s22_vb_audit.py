@@ -14,7 +14,6 @@ Features: stage-7/12 cache (f7_*_224); images: full13_{train,test}.npy.  Outputs
   vb_audit.json, vb_frozen_probs.npz, vb_split_clipb.json, vb_split_clipb_probs.npz, vb_fingerprints.npz
 """
 
-import json
 import os
 import sys
 import time
@@ -23,8 +22,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from pe_common import DEV, evaluate_all, metrics_from_proba, predict_proba, save_json, seed_all, split_val, summarize, train_head
-from s7_vb_encoders import MEAN, RGB, STD, prep
+from pe_common import DEV, evaluate_all, load_json, predict_proba, save_json, seed_all, split_val, summarize, train_head
+from pe_encoders import CLIPN
+from s7_vb_encoders import MEAN, RGB, STD
+from s7_vb_encoders import load_feats as feats
 
 CACHE = os.environ.get("PE_CACHE", "/content/cache/vb")
 OUT = os.environ.get("PE_OUT", "/content/results")
@@ -36,15 +37,6 @@ if os.path.exists(f"{CACHE}/labels_train.npy"):  # absent on the WorldStrat VM, 
     C = int(ytr.max()) + 1
 
 
-def load(path):
-    p = os.path.join(OUT, path)
-    return json.load(open(p)) if os.path.exists(p) else {}
-
-
-def feats(name):
-    return [torch.from_numpy(np.load(f"{CACHE}/f7_{name}_{s}.npy")).to(DEV).float() for s in ("train", "test")]
-
-
 # ------------------------------------------------------------------ frozen heads with kept probabilities, logits head
 def preds(res):
     yt_tr, yt_te = torch.as_tensor(ytr, device=DEV), torch.as_tensor(yte, device=DEV)
@@ -53,7 +45,7 @@ def preds(res):
         if not os.path.exists(f"{CACHE}/f7_{name}_test.npy"):
             continue
         Xtr, Xte = feats(name)
-        K, d = Xtr.shape[1], Xtr.shape[2]
+        K = Xtr.shape[1]
         for arch in ("mlp2", f"logits{K}"):
             key = f"{name}|{arch}"
             if key in res.get("heads", {}):
@@ -93,8 +85,7 @@ def linkage(res):
     U = torch.from_numpy(np.load(f"{CACHE}/f7_clip_l14_224_test.npy")).float()  # stored uploads [785,16,1024]
     A = np.load(f"{CACHE}/full13_test.npy", mmap_mode="r")
     mR, sR = MEAN[RGB].view(1, 3, 1, 1).to(DEV), STD[RGB].view(1, 3, 1, 1).to(DEV)
-    cm = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=DEV).view(1, 3, 1, 1)
-    cs = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=DEV).view(1, 3, 1, 1)
+    cm, cs = (torch.tensor(v, device=DEV).view(1, 3, 1, 1) for v in CLIPN)
 
     def enc(x):
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
@@ -105,7 +96,7 @@ def linkage(res):
             return f(x).float()
 
     variants = {  # x: [B,13,158,158] float 0..255 on DEV
-        "same preprocessing": lambda x: same(x),
+        "same preprocessing": same,
         "bicubic resize": lambda x: enc(F.interpolate((x[:, RGB] - mR) / sR, size=(224, 224), mode="bicubic", antialias=True, align_corners=False)),
         "8-bit resized image": lambda x: enc((F.interpolate(x[:, RGB], size=(224, 224), mode="bilinear", align_corners=False).round().clamp(0, 255) - mR) / sR),
         "CLIP preprocessing": lambda x: enc((F.interpolate(x[:, RGB] / 255, size=(224, 224), mode="bicubic", antialias=True, align_corners=False) - cm) / cs),
@@ -169,7 +160,7 @@ def split():
     kinds = os.environ.get("PE_SPLIT_KINDS", "clip_b16_frozen,clip_b16_lora").split(",")
     seeds = [int(s) for s in os.environ.get("PE_SEEDS", "0,1,2").split(",")]
     epochs = int(os.environ.get("PE_SPLIT_EPOCHS", "10"))
-    res = load("vb_split_clipb.json")
+    res = load_json("vb_split_clipb.json")
     pp = os.path.join(OUT, "vb_split_clipb_probs.npz")
     probs = dict(np.load(pp)) if os.path.exists(pp) else {}
     probs.pop("y", None)
@@ -192,7 +183,7 @@ def split():
                                   size=(224, 224), seed=s, log=lambda x: print(kind, s, x, flush=True), stats=stats)
             probs[f"{kind}__seed{s}"] = info.pop("test_proba").astype(np.float32)
             out["runs"].append({k: float(v) for k, v in m.items()})
-            out["infos"].append({k: v for k, v in info.items()})
+            out["infos"].append(info)
             out["summary"] = summarize(out["runs"])
             print(kind, "seed", s, {k: round(float(v) * 100, 2) for k, v in m.items()}, f"{info['secs']:.0f}s", flush=True)
             save_json("vb_split_clipb.json", res)
@@ -213,7 +204,7 @@ def fingerprint(A):
 def main():
     stage = sys.argv[1] if len(sys.argv) > 1 else "all"
     seed_all(0)
-    res = load("vb_audit.json")
+    res = load_json("vb_audit.json")
     if stage in ("fingerprint", "all"):
         fp = {s: fingerprint(np.load(f"{CACHE}/full13_{s}.npy", mmap_mode="r")) for s in ("train", "test")}
         np.savez_compressed(os.path.join(OUT, "vb_fingerprints.npz"), y_train=ytr, y_test=yte, **fp)

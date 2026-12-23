@@ -25,12 +25,9 @@ import torch.nn.functional as F
 import torchvision
 
 from pe_common import DEV, auc_macro_ovr, save_json, seed_all, summarize
+from s7_vb_encoders import MEAN, STD
 
 CACHE = os.environ.get("PE_CACHE", "/content/cache/vb")
-MEAN = torch.tensor([81.22718, 71.60518, 68.65638, 71.84505, 80.67904, 107.35618, 121.81858, 117.40219, 131.74495, 39.24643, 1.0040737, 111.348335, 78.19384])
-STD = torch.tensor([37.995075, 38.487247, 37.658237, 46.64616, 44.534966, 42.94063, 46.846764, 46.01008, 50.308132, 24.336931, 4.5140524, 60.380325, 51.48326])
-
-
 class SplitResNet(nn.Module):
     def __init__(self, n_parties=16, channels=13, kernel_size=9, agg_hidden=(1000, 4)):
         super().__init__()

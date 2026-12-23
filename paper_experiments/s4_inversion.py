@@ -24,7 +24,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from pe_common import DEV, OUT, save_json, seed_all
+from pe_common import DEV, OUT, psnr, save_json, seed_all, ssim
 
 CACHE = os.environ.get("PE_CACHE", "/content/cache/vb")
 EPOCHS = int(os.environ.get("PE_INV_EPOCHS", "15"))
@@ -103,18 +103,6 @@ class Decoder(nn.Module):
         return self.up(self.fc(z).view(-1, 512, 4, 4))
 
 
-def ssim(x, y, win=11, sigma=1.5):
-    g = torch.exp(-((torch.arange(win, device=x.device) - win // 2) ** 2) / (2 * sigma**2))
-    g = (g / g.sum())[:, None]
-    k = (g @ g.T)[None, None].repeat(3, 1, 1, 1)
-    f = lambda t: F.conv2d(t, k, groups=3)  # noqa: E731
-    mx, my = f(x), f(y)
-    sxx, syy, sxy = f(x * x) - mx**2, f(y * y) - my**2, f(x * y) - mx * my
-    c1, c2 = 0.01**2, 0.03**2
-    s = ((2 * mx * my + c1) * (2 * sxy + c2)) / ((mx**2 + my**2 + c1) * (sxx + syy + c2))
-    return s.mean((1, 2, 3))
-
-
 def reid(rec, tgt, chunk=1024):
     """Rank of the true test image among all test images (MSE on 16x16 thumbnails): top-1 / top-10 rate, median rank."""
     R = rec.float().flatten(1)  # inputs are 16x16 thumbnails (64x64 average-pooled by 4)
@@ -182,7 +170,6 @@ def ridge_decoder(Ztr, Zte, Ttr, Tte, pert, per_party=False):
                 best = (mse, lam)
         lams.append(best[1])
         rec[gt] = (At[gt] @ fit(A[gi], Y[gi], best[1])).clamp(0, 1)
-    best = (None, float(np.median(lams)))
     rec = rec.view(-1, 3, 64, 64)
     tgt = Tte.flatten(0, 1).float() / 255
     P, S = [], []
@@ -191,12 +178,8 @@ def ridge_decoder(Ztr, Zte, Ttr, Tte, pert, per_party=False):
         S.append(ssim(rec[i : i + 2048], tgt[i : i + 2048]))
     r16, t16 = F.avg_pool2d(rec, 4), F.avg_pool2d(tgt, 4)
     ex = (rec.view(len(Zte), 16, 3, 64, 64)[torch.tensor([e % len(Zte) for e in EX], device=DEV), 0] * 255).byte().cpu().numpy()
-    return {"psnr": torch.cat(P).mean().item(), "ssim": torch.cat(S).mean().item(), "lambda_rel": best[1],
+    return {"psnr": torch.cat(P).mean().item(), "ssim": torch.cat(S).mean().item(), "lambda_rel": float(np.median(lams)),
             "reid": reid(r16, t16), "reid_loc": reid_loc(r16, t16)}, ex
-
-
-def psnr(x, y):
-    return 10 * torch.log10(1.0 / F.mse_loss(x, y, reduction="none").mean((1, 2, 3)).clamp_min(1e-10))
 
 
 def conditions(Ftr):
@@ -255,6 +238,10 @@ def train_eval(Ztr, Zte, Ttr, Tte, pert, joint, seed=0, shared=None):
     lr = 1e-3 if V2 else 2e-3
     opt = torch.optim.AdamW(dec.parameters(), lr=lr, weight_decay=1e-4) if V2 else torch.optim.Adam(dec.parameters(), lr=lr)
     N = len(Ztr)
+
+    def rescale(z):
+        return (z - mu) / sd if joint else (z - mu.squeeze(0)) / sd.squeeze(0)
+
     pairs = torch.stack(torch.meshgrid(torch.arange(N, device=DEV), torch.arange(16, device=DEV), indexing="ij"), -1).flatten(0, 1)
     steps = EPOCHS * ((len(pairs) + 255) // 256)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=steps)
@@ -268,7 +255,7 @@ def train_eval(Ztr, Zte, Ttr, Tte, pert, joint, seed=0, shared=None):
             z = Ztr[i] if joint else Ztr[i, p]
             if pert is not None:  # a fresh draw at every step: the attacker knows the mechanism, not the noise
                 z = pert(z, None if joint else p)
-            loss = F.mse_loss(dec((z - mu.squeeze(0)) / sd.squeeze(0) if not joint else (z - mu) / sd, p), Ttr[i, p].float() / 255)
+            loss = F.mse_loss(dec(rescale(z), p), Ttr[i, p].float() / 255)
             tl, tn = tl + loss.item() * len(idx), tn + len(idx)
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -282,7 +269,7 @@ def train_eval(Ztr, Zte, Ttr, Tte, pert, joint, seed=0, shared=None):
         for idx in te_pairs.split(1024):
             i, p = idx[:, 0], idx[:, 1]
             z = Zte_in[i] if joint else Zte_in[i, p]
-            rec = dec((z - mu.squeeze(0)) / sd.squeeze(0) if not joint else (z - mu) / sd, p)
+            rec = dec(rescale(z), p)
             tgt = Tte[i, p].float() / 255
             P.append(psnr(rec, tgt))
             S.append(ssim(rec, tgt))
@@ -290,7 +277,7 @@ def train_eval(Ztr, Zte, Ttr, Tte, pert, joint, seed=0, shared=None):
         ex_i = torch.tensor([e % len(Zte) for e in EX], device=DEV)
         ex_p = torch.zeros_like(ex_i)
         z = Zte_in[ex_i] if joint else Zte_in[ex_i, ex_p]
-        ex = (dec((z - mu.squeeze(0)) / sd.squeeze(0) if not joint else (z - mu) / sd, ex_p) * 255).byte().cpu().numpy()
+        ex = (dec(rescale(z), ex_p) * 255).byte().cpu().numpy()
     tgt_all = F.avg_pool2d(Tte.flatten(0, 1).float() / 255, 4)
     rr = reid(torch.cat(RECS).float(), tgt_all, chunk=1024) if not joint else None
     out = {"psnr": torch.cat(P).mean().item(), "ssim": torch.cat(S).mean().item(), "train_loss_last": loss.item(), "train_loss_last_epoch": last_epoch_loss}
@@ -367,27 +354,26 @@ def main():
         else:
             prep, pert = conds[name]
             Ztr, Zte = prep(Ftr, Fte)
-        if True:
-            t0 = time.time()
-            seeds = (0, 1, 2) if (name in KEY and mode == "single") else (0,)
-            rs = []
-            for sd_ in seeds:
-                # V2 shares one decoder across senders, except for per-party PCA (16 different bases): there the
-                # learned per-party affine alignment of V1 is kept
-                r_, ex_ = train_eval(Ztr, Zte, Ttr, Tte, pert, mode == "joint", seed=sd_, shared=(V2 and not name.startswith("PCA")) if V2 else None)
-                rs.append(r_)
-                if sd_ == 0:
-                    r, ex = dict(r_), ex_
-            r["psnr_seeds"] = [x["psnr"] for x in rs]
-            r["psnr"] = float(np.mean(r["psnr_seeds"]))
-            r["ssim"] = float(np.mean([x["ssim"] for x in rs]))
-            r["secs"] = round(time.time() - t0)
-            r["shared_decoder"] = bool(V2 and not name.startswith("PCA"))
-            res[mode][name] = r
-            examples[f"{mode}:{name}"] = ex
-            print(f"{mode:6s} {name:16s} PSNR {r['psnr']:.2f} dB  SSIM {r['ssim']:.3f}  ({r['secs']}s)", flush=True)
-            save_json(os.environ.get("PE_INV_OUT", "vb_inversion") + ".json", res)
-            np.savez_compressed(os.path.join(OUT, os.environ.get("PE_INV_OUT", "vb_inversion") + "_examples.npz"), **{k.replace(" ", "_").replace(",", "").replace(":", "__").replace("=", ""): v for k, v in examples.items()})
+        t0 = time.time()
+        seeds = (0, 1, 2) if (name in KEY and mode == "single") else (0,)
+        rs = []
+        for sd_ in seeds:
+            # V2 shares one decoder across senders, except for per-party PCA (16 different bases): there the
+            # learned per-party affine alignment of V1 is kept
+            r_, ex_ = train_eval(Ztr, Zte, Ttr, Tte, pert, mode == "joint", seed=sd_, shared=(V2 and not name.startswith("PCA")) if V2 else None)
+            rs.append(r_)
+            if sd_ == 0:
+                r, ex = dict(r_), ex_
+        r["psnr_seeds"] = [x["psnr"] for x in rs]
+        r["psnr"] = float(np.mean(r["psnr_seeds"]))
+        r["ssim"] = float(np.mean([x["ssim"] for x in rs]))
+        r["secs"] = round(time.time() - t0)
+        r["shared_decoder"] = bool(V2 and not name.startswith("PCA"))
+        res[mode][name] = r
+        examples[f"{mode}:{name}"] = ex
+        print(f"{mode:6s} {name:16s} PSNR {r['psnr']:.2f} dB  SSIM {r['ssim']:.3f}  ({r['secs']}s)", flush=True)
+        save_json(os.environ.get("PE_INV_OUT", "vb_inversion") + ".json", res)
+        np.savez_compressed(os.path.join(OUT, os.environ.get("PE_INV_OUT", "vb_inversion") + "_examples.npz"), **{k.replace(" ", "_").replace(",", "").replace(":", "__").replace("=", ""): v for k, v in examples.items()})
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ Outputs ($PE_OUT): vb_site_x_<method>.json (+ _probs.npz: out-of-fold probabilit
 """
 
 import argparse
+import glob
 import json
 import os
 import sys
@@ -28,7 +29,8 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from s26_vb_sitefolds import CACHE, FOLDS, K, MARGIN, RES, all_labels, group_val, load_folds, save_npz  # noqa: E402
+from pe_utils import atomic_json  # noqa: E402
+from s26_vb_sitefolds import CACHE, K, MARGIN, RES, all_labels, group_val, load_folds, macro_f1, save_npz, site_draws  # noqa: E402
 
 ENCS = {"clip_l14": "clip_l14_224", "dinov2_g": "dinov2_g_224", "clip_b16": "clip_b16_224"}
 OUTD = os.environ.get("PE_OUT", "/content/results")
@@ -39,9 +41,7 @@ def store(name, P, info):
     fold, _ = load_folds()
     path = os.path.join(OUTD, f"vb_site_x_{name}.json")
     save_npz(path.replace(".json", "_probs.npz"), y=all_labels(), fold=fold, P=P.astype(np.float32))
-    with open(path + ".tmp", "w") as fh:
-        json.dump(info, fh, indent=1, default=float)
-    os.replace(path + ".tmp", path)
+    atomic_json(path, info)
 
 
 def heads_on(X, arch, tag):
@@ -69,32 +69,50 @@ def heads_on(X, arch, tag):
     return P, {"folds": per_fold, "epochs_run": epochs_run, "rows_train_val": rows, "oof_per_seed": summarize([metrics_from_proba(y, P[s]) for s in range(5)])}
 
 
+def logit_costs(epochs_run, rows):
+    """Messages and bytes of a logit-head run, averaged over the runs (fold x seed), from the (train, val) rows used."""
+    # every epoch: 2 messages per training batch of 512 and one validation pass; fp16 logits, 16 parties x 4 classes,
+    # up and down in training, up only in validation
+    ep = np.array(epochs_run)
+    ntr, nva = np.array(rows).T
+    steps = ep * np.ceil(ntr / 512)
+    return {"messages_mean": float(np.mean(2 * steps + ep)), "bytes_train_per_train_sample_mean": float(np.mean(ep * 16 * 4 * 2 * 2)),
+            "bytes_val_per_train_sample_mean": float(np.mean(ep * nva * 16 * 4 * 2 / ntr))}
+
+
 def logits():
     import torch
 
     from pe_common import DEV
-
-    sys.path.insert(0, HERE)
     from s12_vb224 import extract
 
     print(json.dumps(extract(sorted(ENCS.values()))), flush=True)
     for name, enc in ENCS.items():
         X = torch.from_numpy(np.concatenate([np.load(f"{CACHE}/f7_{enc}_{s}.npy") for s in ("train", "test")])).to(DEV).float()
         P, info = heads_on(X, "logits16", f"logits {name}")
-        # per run (fold x seed), from the rows actually used: every epoch, 2 messages per training batch of 512 and one
-        # validation pass; fp16 logits, 16 parties x 4 classes, up and down in training, up only in validation
-        ep = np.array(info["epochs_run"])
-        ntr, nva = np.array(info["rows_train_val"]).T
-        steps = ep * np.ceil(ntr / 512)
-        info.update({"encoder": enc, "messages_mean": float(np.mean(2 * steps + ep)),
-                     "bytes_train_per_train_sample_mean": float(np.mean(ep * 16 * 4 * 2 * 2)),
-                     "bytes_val_per_train_sample_mean": float(np.mean(ep * nva * 16 * 4 * 2 / ntr))})
+        info.update({"encoder": enc, **logit_costs(info["epochs_run"], info["rows_train_val"])})
         store(f"logits_{name}", P, info)
 
 
 # kind -> (file tag, epochs, batch).  ResNet-18: the MILK10k epochs; batch 16 areas (256 images through 16 bottoms) fits a T4
 SPLIT = {"clip_b16_lora": ("lora", 10, 32), "resnet18_in": ("r18in", 20, 16),
          "clip_l14_lora": ("lora_l14", 10, 32)}  # CLIP-L/14 bottoms: trained by stage 30 (shared frozen weights)
+
+
+def rgb_parties():
+    """The 16 parties' uint8 RGB composites (train areas, then test areas) and their (mean, std) for [0, 1] inputs."""
+    from s7_vb_encoders import MEAN, RGB, STD
+
+    A = [np.load(f"{CACHE}/full13_{s}.npy", mmap_mode="r") for s in ("train", "test")]
+    parties = [np.ascontiguousarray(np.concatenate([A[0][:, p][:, RGB], A[1][:, p][:, RGB]])) for p in range(16)]
+    return parties, ((MEAN[RGB] / 255).tolist(), (STD[RGB] / 255).tolist())
+
+
+def finished(path, pz):
+    try:
+        return bool(json.load(open(path)).get("done")) and os.path.exists(pz)
+    except (OSError, ValueError):  # absent, or cut off by a kill
+        return False
 
 
 def lora(fold_ids, kind="clip_b16_lora"):
@@ -106,21 +124,15 @@ def lora(fold_ids, kind="clip_b16_lora"):
     if kind.endswith("_lora"):
         os.environ.setdefault("PE_GC", "1")  # 16 CLIP-B bottoms x 32 images keep ~46 GB of activations without checkpointing
     from pe_split import train_split
-    from s7_vb_encoders import MEAN, RGB, STD
 
     fold, group = load_folds()
     y = all_labels()
-    A = [np.load(f"{CACHE}/full13_{s}.npy", mmap_mode="r") for s in ("train", "test")]
-    parties = [np.ascontiguousarray(np.concatenate([A[0][:, p][:, RGB], A[1][:, p][:, RGB]])) for p in range(16)]
-    stats = ((MEAN[RGB] / 255).tolist(), (STD[RGB] / 255).tolist())
+    parties, stats = rgb_parties()
     for f in fold_ids:
         path = os.path.join(OUTD, f"vb_site_{tag}_f{f}.json")
         pz = path.replace(".json", "_probs.npz")
-        try:
-            if json.load(open(path)).get("done") and os.path.exists(pz):
-                continue
-        except (OSError, ValueError):  # absent, or cut off by a kill
-            pass
+        if finished(path, pz):
+            continue
         tr_all, te = np.where(fold != f)[0], np.where(fold == f)[0]
         tr, va = group_val(tr_all, y, group, f)
         m, info = train_split(parties, y, tr, va, te, [kind] * 16, 4, epochs=epochs, bs=bs, size=(224, 224), seed=f,
@@ -130,20 +142,16 @@ def lora(fold_ids, kind="clip_b16_lora"):
         steps = epochs * int(np.ceil(len(tr) / bs))
         info.update({"metrics": {k: float(v) * 100 for k, v in m.items()}, "fold": f, "seed": f, "kind": kind, "batch_size": bs,
                      "messages_train": 2 * steps + epochs, "done": True})
-        with open(path + ".tmp", "w") as fh:  # atomic
-            json.dump(info, fh, indent=1, default=float)
-        os.replace(path + ".tmp", path)
+        atomic_json(path, info)
         print(kind, "fold", f, info["metrics"], f"{info['secs']:.0f}s", flush=True)
 
 
 def fedonce(method, epochs=100, bs=256):
     import torch
-    import torch.nn as nn
     import torch.nn.functional as F
-    from scipy.optimize import linear_sum_assignment
 
     from pe_common import DEV, seed_all
-    from s3_baselines import normalise, nt_xent, resnet18, simclr_view
+    from s3_baselines import normalise, resnet18, ssl_trainer
 
     if os.path.exists(os.path.join(OUTD, f"vb_site_x_fedonce_{method}.json")) and os.path.exists(os.path.join(OUTD, f"vb_site_x_fedonce_{method}_probs.npz")):
         print(f"fedonce {method}: already done", flush=True)
@@ -159,38 +167,14 @@ def fedonce(method, epochs=100, bs=256):
         seed_all(100 + p)
         X = torch.from_numpy(np.concatenate([np.ascontiguousarray(A[0][:, p]), np.ascontiguousarray(A[1][:, p])])).to(DEV)  # this party only
         enc = resnet18(13).to(DEV).to(memory_format=torch.channels_last)
-        proj = nn.Linear(512, dim).to(DEV) if nat else nn.Sequential(nn.Linear(512, 512), nn.ReLU(), nn.Linear(512, 128)).to(DEV)
-        if nat:
-            targets = F.normalize(torch.randn(N, dim, device=DEV), dim=1)
-            assign = torch.randperm(N, device=DEV)
-        opt = torch.optim.Adam(list(enc.parameters()) + list(proj.parameters()), lr=1e-3, weight_decay=1e-5)
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs * (N // bs))
-        scaler = torch.amp.GradScaler()
+        proj, step = ssl_trainer(enc, N, nat, epochs * (N // bs), 128)
         for ep in range(epochs):
             enc.train()
             perm = torch.randperm(N, device=DEV)
             tot = 0.0
             for i in range(0, N - bs + 1, bs):  # every area, no labels (transductive)
                 bi = perm[i : i + bs]
-                x = normalise(X[bi], ch)
-                if nat:
-                    with torch.autocast("cuda", dtype=torch.float16):
-                        z = F.normalize(proj(enc(simclr_view(x, 128))).float(), dim=1)
-                    if ep % 3 == 0:
-                        T = targets[assign[bi]]
-                        r, c = linear_sum_assignment(-(z.detach() @ T.T).cpu().numpy())
-                        assign[bi[torch.as_tensor(r, device=DEV)]] = assign[bi][torch.as_tensor(c, device=DEV)]
-                    loss = ((z - targets[assign[bi]]) ** 2).sum(1).mean()
-                else:
-                    with torch.autocast("cuda", dtype=torch.float16):
-                        z1, z2 = proj(enc(simclr_view(x, 128))), proj(enc(simclr_view(x, 128)))
-                    loss = nt_xent(z1.float(), z2.float())
-                opt.zero_grad(set_to_none=True)
-                scaler.scale(loss).backward()
-                scaler.step(opt)
-                scaler.update()
-                sched.step()
-                tot += loss.item()
+                tot += step(normalise(X[bi], ch), bi, ep)
             if ep % 25 == 24 or ep == 0:
                 print(f"fedonce-{method} party {p} ep {ep + 1} loss {tot / (N // bs):.3f} ({time.time() - t0:.0f}s)", flush=True)
         enc.eval()
@@ -206,12 +190,9 @@ def fedonce(method, epochs=100, bs=256):
 
 
 def analysis(rdir):
-    from sklearn.metrics import f1_score
-
     fold, group = load_folds()
-    import glob
-
-    P_all, y = {}, all_labels() if os.path.exists(f"{CACHE}/labels_train.npy") else None
+    P_all = {}
+    y = all_labels() if os.path.exists(f"{CACHE}/labels_train.npy") else None
     fz = os.path.join(rdir, "vb_site_frozen_probs.npz")  # stage 26: one upload, 5 seeds (labels and folds of reference)
     if os.path.exists(fz):
         zf = np.load(fz)
@@ -247,13 +228,8 @@ def analysis(rdir):
     assert np.isfinite(sn).all()
     c_sn = (sn.argmax(1) == y).astype(float)
     c_up = (zf["clip_l14_full"].argmax(2) == y).mean(0) if os.path.exists(fz) else None
-    rng = np.random.default_rng(0)
-    G = group.max() + 1
-    members = [np.where(group == g)[0] for g in range(G)]
-    draws = [np.concatenate([members[g] for g in rng.integers(0, G, G)]) for _ in range(10000)]
-
-    def f1(pred, idx):
-        return f1_score(y[idx], pred[idx], average="macro", labels=np.arange(4), zero_division=0) * 100
+    draws = site_draws(group)
+    pred_sn, everyone = sn.argmax(1), np.arange(len(y))
 
     out = {"margin_acc_points": MARGIN, "lora_folds_done": done, "split_folds_done": split_done, "bootstrap": "as stage 26 (sites, 10,000 draws; F1: 2,000)"}
     for name, P in P_all.items():
@@ -261,21 +237,19 @@ def analysis(rdir):
         d = c - c_sn
         boot = np.array([d[ix].mean() * 100 for ix in draws])
         pred = P.argmax(2)
-        f1_one = np.mean([f1(pred[s], np.arange(len(y))) for s in range(len(P))])
-        bf = np.array([np.mean([f1(pred[s], ix) for s in range(len(P))]) - f1(sn.argmax(1), ix) for ix in draws[:2000]])
+        f1_one = macro_f1(y, pred, everyone)
+        bf = np.array([macro_f1(y, pred, ix) - macro_f1(y, pred_sn, ix) for ix in draws[:2000]])
         lo, hi = np.percentile(boot, [2.5, 97.5])
         out[name] = {"oof_acc": c.mean() * 100, "oof_f1": f1_one, "delta_acc": d.mean() * 100, "delta_acc_ci95": [lo, hi],
-                     "delta_f1": f1_one - f1(sn.argmax(1), np.arange(len(y))), "delta_f1_ci95": np.percentile(bf, [2.5, 97.5]).tolist(),
+                     "delta_f1": f1_one - macro_f1(y, pred_sn, everyone), "delta_f1_ci95": np.percentile(bf, [2.5, 97.5]).tolist(),
                      "non_inferior": bool(lo > -MARGIN), "superior": bool(lo > 0)}
         if name.startswith(("lora_", "split_")) and c_up is not None:  # interaction against one upload of CLIP-L features
             d2 = c - c_up
             b2 = np.array([d2[ix].mean() * 100 for ix in draws])
             pu = zf["clip_l14_full"].argmax(2)  # macro F1 against the upload (mean of its seeds), same site draws
-            f1u = lambda ix: np.mean([f1(pu[s], ix) for s in range(len(pu))])
-            f1m = lambda ix: np.mean([f1(pred[s], ix) for s in range(len(P))])
-            bf2 = np.array([f1m(ix) - f1u(ix) for ix in draws[:2000]])
+            bf2 = np.array([macro_f1(y, pred, ix) - macro_f1(y, pu, ix) for ix in draws[:2000]])
             out[name]["vs_clip_l14_upload"] = {"delta_acc": d2.mean() * 100, "delta_acc_ci95": np.percentile(b2, [2.5, 97.5]).tolist(),
-                                               "delta_f1": f1m(np.arange(len(y))) - f1u(np.arange(len(y))),
+                                               "delta_f1": f1_one - macro_f1(y, pu, everyone),
                                                "delta_f1_ci95": np.percentile(bf2, [2.5, 97.5]).tolist()}
         print(name, json.dumps(out[name], default=float), flush=True)
     for jp in sorted(glob.glob(os.path.join(rdir, "vb_site_x_logits_*.json"))):  # logit heads: messages and bytes per run
@@ -283,12 +257,8 @@ def analysis(rdir):
         rows = info.get("rows_train_val")
         if rows is None:  # a run written before the rows were recorded: rebuilt (group_val is deterministic)
             rows = [[len(a), len(b)] for f in range(K) for s in range(5) for a, b in [group_val(np.where(fold != f)[0], y, group, s)]]
-        ep = np.array(info["epochs_run"])
-        ntr, nva = np.array(rows).T
-        steps = ep * np.ceil(ntr / 512)
         out.setdefault("costs", {})[os.path.basename(jp)[len("vb_site_x_"):-len(".json")]] = {
-            "messages_mean": float(np.mean(2 * steps + ep)), "bytes_train_per_train_sample_mean": float(np.mean(ep * 16 * 4 * 2 * 2)),
-            "bytes_val_per_train_sample_mean": float(np.mean(ep * nva * 16 * 4 * 2 / ntr)), "epochs_run_mean": float(ep.mean())}
+            **logit_costs(info["epochs_run"], rows), "epochs_run_mean": float(np.mean(info["epochs_run"]))}
     json.dump(out, open(os.path.join(rdir, "vb_site_extras_analysis.json"), "w"), indent=1, default=float)
 
 

@@ -33,6 +33,9 @@ import time
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from pe_utils import atomic_npz as save_npz  # noqa: E402
+
 RES = os.path.join(HERE, "..", "paper_results")
 CACHE = os.environ.get("PE_CACHE", "/content/cache/vb")
 RAW = os.environ.get("PE_RAW", "/content/vb_raw/data/Vertibench")
@@ -40,6 +43,7 @@ FOLDS = os.environ.get("PE_SITE_FOLDS", os.path.join(RES, "vb_site_folds.npz"))
 K = 5
 GRID = [(d, b) for d in (16, 32, 64, 128, 256, 512) for b in (1, 2, 4, 8, 16) if 16 * d * b / 8 <= 2048]  # DINOv2-g, nested selection
 MARGIN = 1.0  # non-inferiority margin (accuracy points), fixed before any site-fold result
+FROZEN_TAG = "frozen:grouped-val-1/7:mlp2:5seeds"
 CONFIGS = {  # name -> (encoder, PCA components, bits); full dimension = no PCA; 16 bits = half-precision cast
     "dinov2_g_pca16_2bit": ("dinov2_g_224", 16, 2),
     "dinov2_g_pca256_4bit": ("dinov2_g_224", 256, 4),
@@ -53,7 +57,6 @@ def folds():
     import pandas as pd
     from sklearn.model_selection import StratifiedGroupKFold
 
-    sys.path.insert(0, HERE)
     from s23_audit_analysis import sites
 
     fp = np.load(os.path.join(RES, "vb_fingerprints.npz"))
@@ -78,14 +81,18 @@ def folds():
           "labels per fold", [np.bincount(y[fold == f], minlength=4).tolist() for f in range(K)])
 
 
-def load_folds():
+def per_area(key):
+    """Array `key` of the fold file over all areas, train areas first."""
     z = np.load(FOLDS)
-    return np.concatenate([z["fold_train"], z["fold_test"]]).astype(int), np.concatenate([z["group_train"], z["group_test"]])
+    return np.concatenate([z[f"{key}_train"], z[f"{key}_test"]])
+
+
+def load_folds():
+    return per_area("fold").astype(int), per_area("group")
 
 
 # ------------------------------------------------------------------ data + features (GPU machine)
 def data():
-    sys.path.insert(0, HERE)
     os.makedirs(CACHE, exist_ok=True)
     for sp in ("train", "test"):
         if not os.path.exists(f"{CACHE}/labels_{sp}.npy"):
@@ -100,7 +107,6 @@ def data():
 
 
 def features():
-    sys.path.insert(0, HERE)
     from s12_vb224 import extract
 
     print(json.dumps(extract(sorted({c[0] for c in CONFIGS.values()}))), flush=True)
@@ -115,9 +121,8 @@ def run_id(extra=""):
     """Identity of a run: fold file content + recipe tag; outputs of another identity are never reused."""
     import hashlib
 
-    z = np.load(FOLDS)
-    h = hashlib.sha1(np.ascontiguousarray(np.concatenate([z["fold_train"], z["fold_test"]])).tobytes())
-    h.update(np.ascontiguousarray(np.concatenate([z["group_train"], z["group_test"]])).tobytes())
+    h = hashlib.sha1(per_area("fold").tobytes())
+    h.update(per_area("group").tobytes())
     h.update(extra.encode())
     return h.hexdigest()[:16]
 
@@ -130,18 +135,11 @@ def group_val(tr_all, y, group, seed):
     return tr_all[a], tr_all[b]
 
 
-def save_npz(path, **arrays):
-    tmp = path + ".tmp.npz"
-    np.savez_compressed(tmp, **arrays)
-    os.replace(tmp, path)
-
-
 def frozen():
     """Fixed configurations (CONFIGS) and, for the 64 B and 2 KiB budgets, a nested selection: in every outer training
     fold the (PCA-k, bits) point of the DINOv2-g grid with the best mean validation accuracy within the budget."""
     import torch
 
-    sys.path.insert(0, HERE)
     from pe_common import DEV, evaluate, metrics_from_proba, predict_proba, save_json, summarize, train_head
     from s24_frontier_controls import cached_compressor
 
@@ -150,7 +148,7 @@ def frozen():
     yt = torch.as_tensor(y, device=DEV)
     out_json = os.path.join(os.environ.get("PE_OUT", "/content/results"), "vb_site_frozen.json")
     npz = out_json.replace(".json", "_probs.npz")
-    rid = run_id("frozen:grouped-val-1/7:mlp2:5seeds")
+    rid = run_id(FROZEN_TAG)
     res = json.load(open(out_json)) if os.path.exists(out_json) else {}
     if res.get("run_id") != rid:
         res = {}
@@ -231,7 +229,6 @@ def splitnn(fold_ids, epochs=50):
     import torch
     import torch.nn.functional as F
 
-    sys.path.insert(0, HERE)
     from pe_common import DEV, metrics_from_proba, save_json, seed_all
     from s8_vertibench_repro import SplitResNet
 
@@ -316,15 +313,27 @@ def splitnn(fold_ids, epochs=50):
 
 
 # ------------------------------------------------------------------ analysis (local)
-def analysis(rdir, epochs=50):
+def site_draws(group, n=10000):
+    """Bootstrap over sites (seed 0): n draws of area indices, the sites of every draw sampled with replacement."""
+    rng = np.random.default_rng(0)
+    G = group.max() + 1
+    members = [np.where(group == g)[0] for g in range(G)]
+    return [np.concatenate([members[g] for g in rng.integers(0, G, G)]) for _ in range(n)]
+
+
+def macro_f1(y, pred, idx):
+    """Macro F1 (%) on the areas idx; pred [N], or [seeds, N] for the mean over the seeds."""
     from sklearn.metrics import f1_score
 
+    return np.mean([f1_score(y[idx], p[idx], average="macro", labels=np.arange(4), zero_division=0) * 100 for p in np.atleast_2d(pred)])
+
+
+def analysis(rdir, epochs=50):
     fold, group = load_folds()
-    z = np.load(FOLDS)
-    matched = np.concatenate([z["matched_train"], z["matched_test"]])
+    matched = per_area("matched")
     fz = np.load(os.path.join(rdir, "vb_site_frozen_probs.npz"))
     fj = json.load(open(os.path.join(rdir, "vb_site_frozen.json")))
-    assert fj.get("done") and fj["run_id"] == run_id("frozen:grouped-val-1/7:mlp2:5seeds"), "frozen results of another run"
+    assert fj.get("done") and fj["run_id"] == run_id(FROZEN_TAG), "frozen results of another run"
     assert (fz["fold"] == fold).all()
     y = fz["y"]
     sn = np.full((len(y), 4), np.nan, np.float32)
@@ -338,13 +347,9 @@ def analysis(rdir, epochs=50):
         sn_folds.append(js["curve"][-1])
     assert np.isfinite(sn).all()
     c_sn = (sn.argmax(1) == y).astype(float)
-    rng = np.random.default_rng(0)
+    pred_sn = sn.argmax(1)
     G = group.max() + 1
-    members = [np.where(group == g)[0] for g in range(G)]
-    draws = [np.concatenate([members[g] for g in rng.integers(0, G, G)]) for _ in range(10000)]
-
-    def f1(pred, idx):
-        return f1_score(y[idx], pred[idx], average="macro", labels=np.arange(4), zero_division=0) * 100
+    draws = site_draws(group)
 
     def compare(P, subset=None):
         """P [seeds, N, 4] out-of-fold probabilities vs SplitNN; subset: boolean mask of areas kept (sites resampled)."""
@@ -355,9 +360,9 @@ def analysis(rdir, epochs=50):
         boot = np.array([d_acc[ix].mean() * 100 for ix in dr])
         pred_s = P.argmax(2)
         idx = np.where(keep)[0]
-        f1_one = np.mean([f1(pred_s[s], idx) for s in range(len(P))])
-        f1_sn = f1(sn.argmax(1), idx)
-        boot_f1 = np.array([np.mean([f1(pred_s[s], ix) for s in range(len(P))]) - f1(sn.argmax(1), ix) for ix in dr[:2000]])
+        f1_one = macro_f1(y, pred_s, idx)
+        f1_sn = macro_f1(y, pred_sn, idx)
+        boot_f1 = np.array([macro_f1(y, pred_s, ix) - macro_f1(y, pred_sn, ix) for ix in dr[:2000]])
         lo, hi = np.percentile(boot, [2.5, 97.5])
         return {"n_areas": int(keep.sum()), "oof_acc": c[keep].mean() * 100, "splitnn_oof_acc": c_sn[keep].mean() * 100,
                 "oof_f1_mean_seeds": f1_one, "splitnn_oof_f1": f1_sn, "delta_acc": d_acc[keep].mean() * 100, "delta_acc_ci95": [lo, hi],
@@ -369,7 +374,7 @@ def analysis(rdir, epochs=50):
            "bootstrap": "sites resampled with replacement, 10,000 draws (F1: first 2,000), seed 0; SplitNN one run per fold (seed = fold)",
            "caveat": "the fixed configurations were chosen on the official split, whose areas these folds re-use: the fixed-configuration "
                      "comparisons are robustness checks; nested_* select inside every outer training fold",
-           "splitnn": {"oof_acc": c_sn.mean() * 100, "oof_f1": f1(sn.argmax(1), np.arange(len(y))),
+           "splitnn": {"oof_acc": c_sn.mean() * 100, "oof_f1": macro_f1(y, pred_sn, np.arange(len(y))),
                        "fold_acc": [c["test_acc"] for c in sn_folds], "fold_f1": [c["test_f1"] for c in sn_folds]}}
     for name in list(CONFIGS) + ["nested_64", "nested_2048"]:
         out[name] = compare(fz[name])

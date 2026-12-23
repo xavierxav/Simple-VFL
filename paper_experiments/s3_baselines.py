@@ -25,15 +25,11 @@ import torch.nn.functional as F
 import torchvision
 from torchvision.ops import roi_align
 
-from pe_common import DEV, auc_macro_ovr, evaluate, evaluate_all, fmt, save_json, seed_all, split_val, summarize, train_head
+from pe_common import DEV, evaluate_all, fmt, metrics_from_proba, save_json, seed_all, split_val, summarize, train_head
+from s7_vb_encoders import MEAN, RGB, STD
 
 CACHE = os.environ.get("PE_CACHE", "/content/cache/vb")
 RAW = os.environ.get("PE_RAW", "/content/vb_raw/data/Vertibench")
-MEAN = torch.tensor([81.22718, 71.60518, 68.65638, 71.84505, 80.67904, 107.35618, 121.81858, 117.40219, 131.74495, 39.24643, 1.0040737, 111.348335, 78.19384])
-STD = torch.tensor([37.995075, 38.487247, 37.658237, 46.64616, 44.534966, 42.94063, 46.846764, 46.01008, 50.308132, 24.336931, 4.5140524, 60.380325, 51.48326])
-RGB = [3, 2, 1]
-
-
 def pack_full(split):
     """Raw per-party files -> one uint8 array [N,16,13,H,W] on disk (values are already in the 0..255 range)."""
     path = f"{CACHE}/full13_{split}.npy"
@@ -116,12 +112,6 @@ class SplitNN(nn.Module):
         return self.top(torch.cat([b(x) for b, x in zip(self.bottoms, xs)], 1))
 
 
-def evaluate_all_from(p, y):
-    from pe_common import metrics_from_proba
-
-    return metrics_from_proba(y.cpu().numpy(), p.cpu().numpy())
-
-
 def run_splitnn(a):
     ytr_all = torch.from_numpy(np.load(f"{CACHE}/labels_train.npy")).to(DEV)
     yte = torch.from_numpy(np.load(f"{CACHE}/labels_test.npy")).to(DEV)
@@ -177,7 +167,7 @@ def run_splitnn(a):
                 idx = torch.arange(i, min(len(yte), i + 256), device=DEV)
                 chunks.append(F.softmax(forward(Xte, idx, False).float(), 1))
         p = torch.cat(chunks)
-        runs.append(evaluate_all_from(p, yte))
+        runs.append(metrics_from_proba(yte.cpu().numpy(), p.cpu().numpy()))
         all_probs.append(p.cpu().numpy())
         secs.append(time.time() - t0)
         print("SEED", seed, runs[-1], flush=True)
@@ -217,6 +207,46 @@ def nt_xent(z1, z2, t=0.2):
     return F.cross_entropy(sim, tgt)
 
 
+def ssl_trainer(enc, n, nat, steps, crop):
+    """Label-free pre-training of one party's encoder on its n images (FedOnce): the projection head, and step(x, bi, ep),
+    one update on the images x of samples bi at epoch ep, which returns the loss.  SimCLR, or with nat FedOnce's own Noise
+    As Targets: sample i is pulled towards a fixed noise vector targets[assign[i]]; every 3 epochs the vectors of a batch
+    are re-assigned among its samples."""
+    if nat:
+        from scipy.optimize import linear_sum_assignment
+
+        proj = nn.Linear(512, 64).to(DEV)
+        targets = F.normalize(torch.randn(n, 64, device=DEV), dim=1)
+        assign = torch.randperm(n, device=DEV)
+    else:
+        proj = nn.Sequential(nn.Linear(512, 512), nn.ReLU(), nn.Linear(512, 128)).to(DEV)
+    opt = torch.optim.Adam(list(enc.parameters()) + list(proj.parameters()), lr=1e-3, weight_decay=1e-5)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps)
+    scaler = torch.amp.GradScaler()
+
+    def views(x, k):
+        with torch.autocast("cuda", dtype=torch.float16):
+            return [proj(enc(simclr_view(x, crop))).float() for _ in range(k)]
+
+    def step(x, bi, ep):
+        if nat:
+            z = F.normalize(views(x, 1)[0], dim=1)
+            if ep % 3 == 0:  # Hungarian matching
+                r, c = linear_sum_assignment(-(z.detach() @ targets[assign[bi]].T).cpu().numpy())
+                assign[bi[torch.as_tensor(r, device=DEV)]] = assign[bi][torch.as_tensor(c, device=DEV)]
+            loss = ((z - targets[assign[bi]]) ** 2).sum(1).mean()
+        else:
+            loss = nt_xent(*views(x, 2))
+        opt.zero_grad(set_to_none=True)
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
+        sched.step()
+        return loss.item()
+
+    return proj, step
+
+
 def run_ssl(a):
     ytr_all = torch.from_numpy(np.load(f"{CACHE}/labels_train.npy")).to(DEV)
     yte = torch.from_numpy(np.load(f"{CACHE}/labels_test.npy")).to(DEV)
@@ -232,16 +262,8 @@ def run_ssl(a):
     for p in range(16):
         seed_all(100 + p)
         enc = resnet18(len(ch), a.res == 80).to(DEV).to(memory_format=torch.channels_last)
-        proj = nn.Sequential(nn.Linear(512, 512), nn.ReLU(), nn.Linear(512, 128)).to(DEV) if not nat else nn.Linear(512, dim).to(DEV)
-        if nat:
-            from scipy.optimize import linear_sum_assignment
-
-            targets = F.normalize(torch.randn(len(Xtr), dim, device=DEV), dim=1)  # fixed noise on the sphere
-            assign = torch.randperm(len(Xtr), device=DEV)  # sample i -> target assign[i]
-        opt = torch.optim.Adam(list(enc.parameters()) + list(proj.parameters()), lr=1e-3, weight_decay=1e-5)
         n = len(Xtr)
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.epochs * (n // a.bs))
-        scaler = torch.amp.GradScaler()
+        proj, step = ssl_trainer(enc, n, nat, a.epochs * (n // a.bs), crop)
         Xp_tr, Xp_te = Xtr[:, p].to(DEV), Xte[:, p].to(DEV)  # this party's images only (<= 1.3 GB uint8)
         for ep in range(a.epochs):
             enc.train()
@@ -249,25 +271,7 @@ def run_ssl(a):
             tot = 0.0
             for i in range(0, n - a.bs + 1, a.bs):  # all unlabeled TRAIN-split images of this party (test never seen)
                 bi = perm[i : i + a.bs]
-                x = normalise(Xp_tr[bi], ch)
-                if nat:
-                    with torch.autocast("cuda", dtype=torch.float16):
-                        z = F.normalize(proj(enc(simclr_view(x, crop))).float(), dim=1)
-                    if ep % 3 == 0:  # re-assign the batch's targets among its samples (Hungarian), every 3 epochs
-                        T = targets[assign[bi]]
-                        r, c = linear_sum_assignment(-(z.detach() @ T.T).cpu().numpy())
-                        assign[bi[torch.as_tensor(r, device=DEV)]] = assign[bi][torch.as_tensor(c, device=DEV)]
-                    loss = ((z - targets[assign[bi]]) ** 2).sum(1).mean()
-                else:
-                    with torch.autocast("cuda", dtype=torch.float16):
-                        z1, z2 = proj(enc(simclr_view(x, crop))), proj(enc(simclr_view(x, crop)))
-                    loss = nt_xent(z1.float(), z2.float())
-                opt.zero_grad(set_to_none=True)
-                scaler.scale(loss).backward()
-                scaler.step(opt)
-                scaler.update()
-                sched.step()
-                tot += loss.item()
+                tot += step(normalise(Xp_tr[bi], ch), bi, ep)
             if ep % 10 == 9 or ep == 0:
                 print(f"party {p} ep {ep + 1} loss {tot / (n // a.bs):.3f} ({time.time() - t0:.0f}s)", flush=True)
         enc.eval()

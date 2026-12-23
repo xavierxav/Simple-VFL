@@ -37,7 +37,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from pe_utils import amp  # noqa: E402
+from pe_utils import amp, atomic_json  # noqa: E402
 
 L14 = "openai/clip-vit-large-patch14"
 RANK, ALPHA = 16, 16
@@ -105,7 +105,6 @@ def build(K, n_cls, stats=None, config=None):
     class Net(nn.Module):
         def __init__(self):
             super().__init__()
-            self.K = K
             self.bottoms = Bottoms()
             d = K * self.bottoms.dim
             self.top = nn.Sequential(nn.Linear(d, 1000), nn.BatchNorm1d(1000), nn.ReLU(), nn.Linear(1000, n_cls))
@@ -186,12 +185,6 @@ def trainable_state(model):
     return {n: v.detach().clone() for n, v in model.state_dict().items() if n in keep or "running" in n or "num_batches" in n}
 
 
-def atomic_json(path, obj):
-    with open(path + ".tmp", "w") as fh:
-        json.dump(obj, fh, indent=1, default=float)
-    os.replace(path + ".tmp", path)
-
-
 # ------------------------------------------------------------------ WorldStrat (stage 28 data, folds and accounting)
 def ws(fold_ids):
     import torch
@@ -199,7 +192,7 @@ def ws(fold_ids):
 
     from pe_common import DEV, metrics_from_proba, seed_all
     from pe_split import _augment, scaler
-    from s28_ws_parity import C, GPU, RECIPES, RGB, Data, cw, labels_folds, save_npz, split_idx
+    from s28_ws_parity import C, GPU, RECIPES, Data, cw, labels_folds, save_npz, split_idx
 
     cfg = RECIPES["clipl_lora"]
     D = Data()
@@ -217,7 +210,8 @@ def ws(fold_ids):
         return [xa.contiguous(), xb.flatten(0, 1).contiguous()]
 
     def logits(model, idx):
-        return predict(model, (inputs(idx[i : i + ebs], np.tile(allrev, (len(idx[i : i + ebs]), 1)), False, None) for i in range(0, len(idx), ebs)), [1, 16])
+        chunks = (idx[i : i + ebs] for i in range(0, len(idx), ebs))
+        return predict(model, (inputs(b, np.tile(allrev, (len(b), 1)), False, None) for b in chunks), [1, 16])
 
     for k in fold_ids:
         path = os.path.join(OUTD, f"ws_par_split_clipl_lora_f{k}.json")
@@ -283,9 +277,8 @@ def vb(fold_ids):
 
     from pe_common import DEV, metrics_from_proba, seed_all
     from pe_split import _augment, _batch, scaler
-    from s26_vb_sitefolds import CACHE, all_labels, group_val, load_folds, save_npz
-    from s7_vb_encoders import MEAN, RGB, STD
-    from s29_vb_site_extras import SPLIT
+    from s26_vb_sitefolds import all_labels, group_val, load_folds, save_npz
+    from s29_vb_site_extras import SPLIT, finished, rgb_parties
 
     tag, epochs, bs = SPLIT["clip_l14_lora"]
     if EPOCHS_VB is not None or LR_LORA != 5e-4:  # another recipe: its own outputs, never the reference ones
@@ -294,9 +287,7 @@ def vb(fold_ids):
     fold, group = load_folds()
     y = all_labels()
     yt = torch.as_tensor(y, device=DEV)
-    A = [np.load(f"{CACHE}/full13_{s}.npy", mmap_mode="r") for s in ("train", "test")]
-    parties = [np.ascontiguousarray(np.concatenate([A[0][:, p][:, RGB], A[1][:, p][:, RGB]])) for p in range(16)]
-    stats = ((MEAN[RGB] / 255).tolist(), (STD[RGB] / 255).tolist())
+    parties, stats = rgb_parties()
     size = (224, 224)
     ones = [1] * 16
 
@@ -306,11 +297,8 @@ def vb(fold_ids):
     for f in fold_ids:
         path = os.path.join(OUTD, f"vb_site_{tag}_f{f}.json")
         pz = path.replace(".json", "_probs.npz")
-        try:
-            if json.load(open(path)).get("done") and os.path.exists(pz):
-                continue
-        except (OSError, ValueError):
-            pass
+        if finished(path, pz):
+            continue
         tr_all, te = np.where(fold != f)[0], np.where(fold == f)[0]
         tr, va = group_val(tr_all, y, group, f)
         seed_all(f)

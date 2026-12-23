@@ -43,19 +43,20 @@ import torch.nn.functional as F
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from pe_utils import amp, atomic_json, atomic_npy, atomic_npz, nb_test, scaler_step  # noqa: E402
+from pe_utils import amp, amp_scaler, atomic_json, atomic_npy, atomic_npz, color_jitter, nb_test, read_json, scaler_step  # noqa: E402
 RES = os.path.join(HERE, "..", "paper_results")
 OUTD = os.environ.get("PE_OUT", "/content/results")
 REP = int(os.environ.get("PE_SSL_REP", "0"))
 RSUF = f"_rep{REP}" if REP else ""
-
-
-def _scaler():
-    if not torch.cuda.is_available():
-        return torch.amp.GradScaler("cpu", enabled=False)
-    from pe_split import scaler
-
-    return scaler()
+REGIME_METHODS = {"inductive": ["simclr_anchored", "simclr_plain"], "transductive": ["simclr_anchored"]}
+HEADS = [  # (head name, parties concatenated, feature file suffix)
+    ("clin|8view", ("clin",), "d8"),
+    ("derm|8view", ("derm",), "d8"),
+    ("clin+derm|8view|cat", ("clin", "derm"), "d8"),
+    ("clin|1view", ("clin",), "1v"),
+    ("derm|1view", ("derm",), "1v"),
+    ("clin+derm|1view|cat", ("clin", "derm"), "1v"),
+]
 
 
 def _adapt_hash(method, idx, anchor_lam, epochs, bs, lr_lora, lr_proj, wd):
@@ -141,23 +142,10 @@ def _derm_augment(x, g):
     x = F.grid_sample(x, grid, mode="bilinear", padding_mode="reflection", align_corners=False)
     # Mild brightness, contrast, saturation (+-0.15) and hue rotation (+-0.03 * 2pi)
     b = torch.empty(B, 1, 1, 1).uniform_(0.85, 1.15, generator=g).to(dev)
-    x = (x * b).clamp(0.0, 1.0)
     c = torch.empty(B, 1, 1, 1).uniform_(0.85, 1.15, generator=g).to(dev)
-    luma = (0.2989 * x[:, 0:1] + 0.5870 * x[:, 1:2] + 0.1140 * x[:, 2:3]).mean(dim=(-2, -1), keepdim=True)
-    x = (luma + c * (x - luma)).clamp(0.0, 1.0)
     sat = torch.empty(B, 1, 1, 1).uniform_(0.85, 1.15, generator=g).to(dev)
-    gray = 0.2989 * x[:, 0:1] + 0.5870 * x[:, 1:2] + 0.1140 * x[:, 2:3]
-    x = (gray + sat * (x - gray)).clamp(0.0, 1.0)
     ang = torch.empty(B).uniform_(-0.03 * 2 * math.pi, 0.03 * 2 * math.pi, generator=g).to(dev)
-    ca, sa = torch.cos(ang)[:, None, None], torch.sin(ang)[:, None, None]
-    # Rodrigues rotation around [1,1,1]/sqrt(3) in RGB space (preserves luminance sum)
-    r0, g0, b0 = x[:, 0], x[:, 1], x[:, 2]
-    k = 1.0 / 3.0
-    s3 = math.sqrt(1.0 / 3.0)
-    r1 = (ca + k * (1 - ca)) * r0 + (k * (1 - ca) - s3 * sa) * g0 + (k * (1 - ca) + s3 * sa) * b0
-    g1 = (k * (1 - ca) + s3 * sa) * r0 + (ca + k * (1 - ca)) * g0 + (k * (1 - ca) - s3 * sa) * b0
-    b1 = (k * (1 - ca) - s3 * sa) * r0 + (k * (1 - ca) + s3 * sa) * g0 + (ca + k * (1 - ca)) * b0
-    return torch.stack([r1, g1, b1], 1).clamp(0.0, 1.0)
+    return color_jitter(x, b, c, sat, ang)
 
 
 def _nt_xent(z1, z2, tau=0.2):
@@ -208,7 +196,7 @@ def adapt_party_ssl(
         return 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
 
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda)
-    sc = _scaler()
+    sc = amp_scaler()
     g = torch.Generator().manual_seed(seed)
     adapt_idx = np.asarray(adapt_idx)
     t0 = time.time()
@@ -233,15 +221,13 @@ def adapt_party_ssl(
                 z1 = proj(h1.float())
                 z2 = proj(h2.float())
             l_con = _nt_xent(z1.float(), z2.float(), tau=0.2)
-            l_anc_val = 0.0
+            loss, l_anc_val = l_con, 0.0
             if anchor_lam > 0.0:
                 with torch.no_grad(), backbone.disable_adapter(), amp():
                     h0 = backbone(pixel_values=_norm_imgnet(x1)).pooler_output
                 l_anc = (1.0 - F.cosine_similarity(h1.float(), h0.float(), dim=-1)).mean()
                 loss = l_con + anchor_lam * l_anc
                 l_anc_val = float(l_anc.item())
-            else:
-                loss = l_con
             opt.zero_grad(set_to_none=True)
             sc.scale(loss).backward()
             sc.unscale_(opt)
@@ -329,6 +315,17 @@ def _ssl_recipe(method):
     return dict(anchor_lam=(1.0 if method == "simclr_anchored" else 0.0), epochs=20, bs=128, lr_lora=5e-5, lr_proj=1e-3, wd=1e-4)
 
 
+def _feat_path(method, tag, party, ahash, suf):
+    return os.path.join(_cache_dir(), f"{method}_{tag}_{party}_{ahash}_{suf}.npy")
+
+
+def _adapt_tasks(regime, Fo, n, fold_ids):
+    """(tag, unlabeled images adapted on): every image once, or each fold's training images."""
+    if regime == "transductive":
+        return [("all", np.arange(n))]
+    return [(f"f{f}", Fo[f][0]) for f in fold_ids]  # strictly tr only!
+
+
 def run_adapt(regime, methods, fold_ids, parties=("clin", "derm")):
     from pe_common import DEV
     from s11_milk10k import ROOT, folds, lesions
@@ -336,28 +333,21 @@ def run_adapt(regime, methods, fold_ids, parties=("clin", "derm")):
     y = lesions()["dx7"].to_numpy()
     Fo = folds(y)
     imgs = {p: np.load(f"{ROOT}/img_{p}.npy", mmap_mode="r") for p in parties}
-    cdir = _cache_dir()
-    os.makedirs(cdir, exist_ok=True)
+    os.makedirs(_cache_dir(), exist_ok=True)
     milk_groups = os.environ.get("PE_MILK_GROUPS", "lesion")
     psuf = "" if tuple(parties) == ("clin", "derm") else f"_{'_'.join(parties)}"
     diag_path = os.path.join(OUTD, f"milk_unsup_{regime}_adapt_logs{RSUF}{psuf}.json")
-    existing = json.load(open(diag_path)) if os.path.exists(diag_path) else {}
+    existing = read_json(diag_path)
     diags = existing if existing.get("_milk_groups") in (None, milk_groups) else {}
     diags["_milk_groups"] = milk_groups
 
     for method in methods:
         rcp = _ssl_recipe(method)
-        if regime == "transductive":
-            adapt_tasks = [("all", np.arange(len(y)))]
-        else:
-            adapt_tasks = [(f"f{f}", Fo[f][0]) for f in fold_ids]  # strictly tr only!
-
-        for tag, idx in adapt_tasks:
+        for tag, idx in _adapt_tasks(regime, Fo, len(y), fold_ids):
             ahash = _adapt_hash(method, idx, **rcp)
             for party in parties:
                 pi = 0 if party == "clin" else 1
-                p1 = os.path.join(cdir, f"{method}_{tag}_{party}_{ahash}_1v.npy")
-                p8 = os.path.join(cdir, f"{method}_{tag}_{party}_{ahash}_d8.npy")
+                p1, p8 = (_feat_path(method, tag, party, ahash, suf) for suf in ("1v", "d8"))
                 key = f"{method}|{tag}|{party}"
                 if _valid_cache(p1, len(y)) and _valid_cache(p8, len(y)) and key in diags and diags[key].get("adapt_hash") == ahash:
                     continue
@@ -383,103 +373,93 @@ def _late_probs(pa, pb, w):
     return pr / pr.sum(1, keepdims=True)
 
 
-def eval_heads(regime="inductive", methods=None, fold_ids=(0, 1, 2, 3, 4)):
-    """Exact s11/s19 head evaluation (zscore on tr, mlp2, class-balanced loss, unweighted val-loss checkpoint)."""
+def _val_weight(y_va, p_clin, p_derm):
+    """Clinical weight of the late fusion: best validation macro F1 on a 21-point grid (first one on ties)."""
     from sklearn.metrics import f1_score
-    from pe_common import DEV, metrics_from_proba, predict_proba, summarize, train_head
-    from s11_milk10k import class_weights, folds, lesions, zscore
+
+    grid = np.linspace(0, 1, 21)
+    f1s = [f1_score(y_va, _late_probs(p_clin, p_derm, g).argmax(1), average="macro", labels=np.arange(7), zero_division=0) for g in grid]
+    return grid[int(np.argmax(f1s))]
+
+
+def _fit_head(method, tag, ahash, parts, suf, y, tr, va, seed):
+    """Head on the concatenated parties' features, z-scored on tr; returns the head and the features of all images."""
+    from pe_common import DEV, train_head
+    from s11_milk10k import class_weights, zscore
+
+    yt = torch.as_tensor(y, device=DEV)
+    arrs = [zscore(np.load(_feat_path(method, tag, p, ahash, suf)).astype(np.float32), tr) for p in parts]
+    X = torch.as_tensor(np.concatenate(arrs, 1), device=DEV)
+    m = train_head(X[tr], yt[tr], X[va], yt[va], 7, arch="mlp2", seed=seed, class_weight=class_weights(y[tr], 7))
+    return m, X
+
+
+def eval_heads(regime):
+    """Exact s11/s19 head evaluation (zscore on tr, mlp2, class-balanced loss, unweighted val-loss checkpoint)."""
+    from pe_common import metrics_from_proba, predict_proba, summarize
+    from s11_milk10k import folds, lesions
 
     y = lesions()["dx7"].to_numpy()
     Fo = folds(y)
-    yt = torch.as_tensor(y, device=DEV)
-    cdir = _cache_dir()
     milk_groups = os.environ.get("PE_MILK_GROUPS", "lesion")
-    if methods is None:
-        methods = ["simclr_anchored", "simclr_plain"] if regime == "inductive" else ["simclr_anchored"]
 
     out_json = os.path.join(OUTD, f"milk_unsup_{regime}{RSUF}.json")
     out_npz = out_json.replace(".json", "_probs.npz")
-    existing = json.load(open(out_json)) if os.path.exists(out_json) else {}
-    if existing.get("milk_groups") in (None, milk_groups):
-        res = existing if existing else {"regime": regime, "milk_groups": milk_groups, "methods": {}}
-        probs = dict(np.load(out_npz)) if os.path.exists(out_npz) else {}
-    else:
-        res = {"regime": regime, "milk_groups": milk_groups, "methods": {}}
-        probs = {}
+    existing = read_json(out_json)
+    same_groups = existing.get("milk_groups") in (None, milk_groups)
+    res = existing if same_groups and existing else {"regime": regime, "milk_groups": milk_groups, "methods": {}}
+    probs = dict(np.load(out_npz)) if same_groups and os.path.exists(out_npz) else {}
     res["milk_groups"] = milk_groups
 
-    for method in methods:
+    def report(method, name, scores):
+        print(f"[{regime}] {method:16s} {name:22s} f1={scores['f1']:.2f} acc={scores['acc']:.2f}", flush=True)
+
+    for method in REGIME_METHODS[regime]:
         rcp = _ssl_recipe(method)
-        tag_fn = (lambda f: "all") if regime == "transductive" else (lambda f: f"f{f}")
-        idx_fn = (lambda f: np.arange(len(y))) if regime == "transductive" else (lambda f: Fo[f][0])
-        ahash_map = {}
-        for f in fold_ids:
-            t = tag_fn(f)
-            if t not in ahash_map:
-                ahash_map[t] = _adapt_hash(method, idx_fn(f), **rcp)
-        ok = all(
-            _valid_cache(os.path.join(cdir, f"{method}_{tag_fn(f)}_{p}_{ahash_map[tag_fn(f)]}_{suf}.npy"), len(y))
-            for f in fold_ids
-            for p in ("clin", "derm")
-            for suf in ("1v", "d8")
-        )
-        if not ok:
+        tags = ["all" if regime == "transductive" else f"f{f}" for f in range(5)]
+        ahash_map = {tag: _adapt_hash(method, idx, **rcp) for tag, idx in _adapt_tasks(regime, Fo, len(y), range(5))}
+        if not all(_valid_cache(_feat_path(method, t, p, ahash_map[t], suf), len(y)) for t in tags for p in ("clin", "derm") for suf in ("1v", "d8")):
             print(f"skip eval {regime} {method}: incomplete or invalid features", flush=True)
             continue
         mres = res["methods"].setdefault(method, {})
         mres["adapt_hashes"] = ahash_map
-        heads_to_run = [
-            ("clin|8view", ("clin",), "d8"),
-            ("derm|8view", ("derm",), "d8"),
-            ("clin+derm|8view|cat", ("clin", "derm"), "d8"),
-            ("clin|1view", ("clin",), "1v"),
-            ("derm|1view", ("derm",), "1v"),
-            ("clin+derm|1view|cat", ("clin", "derm"), "1v"),
-        ]
         per_head_vt = {}
-        for hname, parts, view_suf in heads_to_run:
+        for hname, parts, view_suf in HEADS:
             runs = []
             vt_list = {}
             oof = np.zeros((len(y), 7), np.float32)
-            for f in fold_ids:
+            for f in range(5):
                 tr, va, te = Fo[f]
-                tag = tag_fn(f)
-                ah = ahash_map[tag]
-                arrs = [zscore(np.load(os.path.join(cdir, f"{method}_{tag}_{p}_{ah}_{view_suf}.npy")).astype(np.float32), tr) for p in parts]
-                X = torch.as_tensor(np.concatenate(arrs, 1), device=DEV)
-                m = train_head(X[tr], yt[tr], X[va], yt[va], 7, arch="mlp2", seed=f, class_weight=class_weights(y[tr], 7))
+                m, X = _fit_head(method, tags[f], ahash_map[tags[f]], parts, view_suf, y, tr, va, seed=f)
                 pv = predict_proba(m, X[va]).cpu().numpy()
                 pt = predict_proba(m, X[te]).cpu().numpy()
                 oof[te] = pt
                 vt_list[f] = (pv, pt, va, te)
                 runs.append(metrics_from_proba(y[te], pt))
             per_head_vt[hname] = vt_list
-            if len(fold_ids) == 5:
-                mres[hname] = summarize(runs)
-                probs[f"{method}|{hname}"] = oof
-                print(f"[{regime}] {method:16s} {hname:22s} f1={mres[hname]['f1']:.2f} acc={mres[hname]['acc']:.2f}", flush=True)
+            mres[hname] = summarize(runs)
+            probs[f"{method}|{hname}"] = oof
+            report(method, hname, mres[hname])
 
         # Late fusion (val-tuned 21-pt grid, exact s19_milk_reg) for 1view and 8view
         for vsuf in ("8view", "1view"):
             lname = f"clin+derm|{vsuf}|late"
             runs, ws, runs_fx = [], [], []
             oof = np.zeros((len(y), 7), np.float32)
-            grid = np.linspace(0, 1, 21)
-            for f in fold_ids:
+            for f in range(5):
                 pva_c, pte_c, va, te = per_head_vt[f"clin|{vsuf}"][f]
                 pva_d, pte_d, _, _ = per_head_vt[f"derm|{vsuf}"][f]
-                w = grid[int(np.argmax([f1_score(y[va], _late_probs(pva_c, pva_d, g).argmax(1), average="macro", labels=np.arange(7), zero_division=0) for g in grid]))]
+                w = _val_weight(y[va], pva_c, pva_d)
                 ws.append(float(w))
                 pt = _late_probs(pte_c, pte_d, w)
                 oof[te] = pt
                 runs.append(metrics_from_proba(y[te], pt))
                 runs_fx.append(metrics_from_proba(y[te], _late_probs(pte_c, pte_d, 0.5)))
-            if len(fold_ids) == 5:
-                mres[lname] = summarize(runs)
-                mres[lname]["clin_weight"] = ws
-                mres[f"{lname}_fixed0.5"] = summarize(runs_fx)
-                probs[f"{method}|{lname}"] = oof
-                print(f"[{regime}] {method:16s} {lname:22s} f1={mres[lname]['f1']:.2f} acc={mres[lname]['acc']:.2f}", flush=True)
+            mres[lname] = summarize(runs)
+            mres[lname]["clin_weight"] = ws
+            mres[f"{lname}_fixed0.5"] = summarize(runs_fx)
+            probs[f"{method}|{lname}"] = oof
+            report(method, lname, mres[lname])
 
     atomic_npz(out_npz, **probs)
     atomic_json(out_json, res)
@@ -507,42 +487,29 @@ def fixed_weight_from_probs(npz_path, out_name):
 
 def eval_val_pilot(methods=("simclr_anchored", "simclr_plain"), fold=0):
     """Strictly validation-only head check for fold 0: NEVER touches test set `te` or partial inductive JSON."""
-    from sklearn.metrics import f1_score
-    from pe_common import DEV, metrics_from_proba, predict_proba, train_head
-    from s11_milk10k import class_weights, folds, lesions, zscore
+    from pe_common import metrics_from_proba, predict_proba
+    from s11_milk10k import folds, lesions
 
     y = lesions()["dx7"].to_numpy()
     tr, va, _ = folds(y)[fold]
-    yt = torch.as_tensor(y, device=DEV)
-    cdir = _cache_dir()
+
+    def val_scores(p):
+        return {k: float(v) * 100 for k, v in metrics_from_proba(y[va], p).items()}
+
     out = {}
     for method in methods:
-        rcp = _ssl_recipe(method)
-        ah = _adapt_hash(method, tr, **rcp)
-        tag = f"f{fold}"
-        heads_to_run = [
-            ("clin|8view", ("clin",), "d8"),
-            ("derm|8view", ("derm",), "d8"),
-            ("clin+derm|8view|cat", ("clin", "derm"), "d8"),
-            ("clin|1view", ("clin",), "1v"),
-            ("derm|1view", ("derm",), "1v"),
-            ("clin+derm|1view|cat", ("clin", "derm"), "1v"),
-        ]
+        ah = _adapt_hash(method, tr, **_ssl_recipe(method))
         mres = {"adapt_hash": ah}
         va_probs = {}
-        for hname, parts, view_suf in heads_to_run:
-            arrs = [zscore(np.load(os.path.join(cdir, f"{method}_{tag}_{p}_{ah}_{view_suf}.npy")).astype(np.float32), tr) for p in parts]
-            X = torch.as_tensor(np.concatenate(arrs, 1), device=DEV)
-            m = train_head(X[tr], yt[tr], X[va], yt[va], 7, arch="mlp2", seed=fold, class_weight=class_weights(y[tr], 7))
-            pv = predict_proba(m, X[va]).cpu().numpy()
-            va_probs[hname] = pv
-            mres[hname] = {k: float(v) * 100 for k, v in metrics_from_proba(y[va], pv).items()}
-        grid = np.linspace(0, 1, 21)
+        for hname, parts, view_suf in HEADS:
+            m, X = _fit_head(method, f"f{fold}", ah, parts, view_suf, y, tr, va, seed=fold)
+            va_probs[hname] = predict_proba(m, X[va]).cpu().numpy()
+            mres[hname] = val_scores(va_probs[hname])
         for vsuf in ("8view", "1view"):
             pvc, pvd = va_probs[f"clin|{vsuf}"], va_probs[f"derm|{vsuf}"]
-            w = float(grid[int(np.argmax([f1_score(y[va], _late_probs(pvc, pvd, g).argmax(1), average="macro", labels=np.arange(7), zero_division=0) for g in grid]))])
-            mres[f"clin+derm|{vsuf}|late_val_w"] = {**{k: float(v) * 100 for k, v in metrics_from_proba(y[va], _late_probs(pvc, pvd, w)).items()}, "clin_weight": w}
-            mres[f"clin+derm|{vsuf}|late_fixed0.5"] = {k: float(v) * 100 for k, v in metrics_from_proba(y[va], _late_probs(pvc, pvd, 0.5)).items()}
+            w = float(_val_weight(y[va], pvc, pvd))
+            mres[f"clin+derm|{vsuf}|late_val_w"] = {**val_scores(_late_probs(pvc, pvd, w)), "clin_weight": w}
+            mres[f"clin+derm|{vsuf}|late_fixed0.5"] = val_scores(_late_probs(pvc, pvd, 0.5))
         out[method] = mres
     return out
 
@@ -574,8 +541,8 @@ def memcheck():
 
 # ------------------------------------------------------------------ analysis (CPU)
 def analysis(rdir):
-    mr = json.load(open(os.path.join(rdir, "milk_reg.json"))) if os.path.exists(os.path.join(rdir, "milk_reg.json")) else {}
-    sp = json.load(open(os.path.join(rdir, "milk_rounds_split.json"))) if os.path.exists(os.path.join(rdir, "milk_rounds_split.json")) else {}
+    mr = read_json(os.path.join(rdir, "milk_reg.json"))
+    sp = read_json(os.path.join(rdir, "milk_rounds_split.json"))
 
     fz_8v_late = np.array(mr["dinov2_b"]["late fusion (weight on val)|views mean"]["f1s"]) if "dinov2_b" in mr else None
     fz_8v_cat = np.array(mr["dinov2_b"]["concat|views mean"]["f1s"]) if "dinov2_b" in mr else None
@@ -583,10 +550,9 @@ def analysis(rdir):
 
     out = {"comparisons": {}}
     for regime in ("inductive", "transductive"):
-        jp = os.path.join(rdir, f"milk_unsup_{regime}.json")
-        if not os.path.exists(jp):
+        d = read_json(os.path.join(rdir, f"milk_unsup_{regime}.json"))
+        if not d:
             continue
-        d = json.load(open(jp))
         out[regime] = d["methods"]
         for mname, heads in d["methods"].items():
             for hname in ("clin+derm|8view|late", "clin+derm|8view|cat", "clin+derm|1view|late", "derm|8view"):
@@ -662,14 +628,10 @@ def main():
         pilot()
     elif a.stage == "memcheck":
         memcheck()
-    elif a.stage == "inductive":
-        ms = a.methods.split(",") if a.methods else ["simclr_anchored", "simclr_plain"]
-        run_adapt("inductive", ms, folds, parties=parties)
-    elif a.stage == "transductive":
-        ms = a.methods.split(",") if a.methods else ["simclr_anchored"]
-        run_adapt("transductive", ms, folds, parties=parties)
+    elif a.stage in REGIME_METHODS:
+        run_adapt(a.stage, a.methods.split(",") if a.methods else REGIME_METHODS[a.stage], folds, parties=parties)
     elif a.stage == "eval-heads":
-        for reg in ("inductive", "transductive"):
+        for reg in REGIME_METHODS:
             eval_heads(reg)
     elif a.stage == "analysis":
         analysis(a.rdir)

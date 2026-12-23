@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from scipy.stats import norm
 
-from pe_common import DEV, evaluate, fmt, save_json, split_val, summarize, train_head
+from pe_common import DEV, evaluate, fmt, party_quantizer, save_json, split_val, summarize, train_head
 
 CACHE = os.environ.get("PE_CACHE", "/content/cache/vb")
 SEEDS = [0, 1, 2, 3, 4]
@@ -91,19 +91,6 @@ def exp_backbones():
 
 
 # ------------------------------------------------------------------ E2: communication / accuracy Pareto
-def party_quantizer(Ztr, bits):
-    lo = torch.quantile(Ztr, 0.01, dim=0)
-    hi = torch.quantile(Ztr, 0.99, dim=0)
-    L = 2**bits
-    step = (hi - lo).clamp_min(1e-6) / L
-
-    def q(Z):
-        i = ((Z - lo) / step).floor().clamp(0, L - 1)
-        return lo + (i + 0.5) * step
-
-    return q
-
-
 def make_compressor(d, bits):
     def prep(Xtr, Xva, Xt, seed):
         D = Xtr.shape[-1]

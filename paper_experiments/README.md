@@ -20,5 +20,5 @@ needs a CUDA GPU and the original data, which the scripts download. To only rebu
 
 - `pe_common.py`, `pe_encoders.py`, `pe_split.py`, `pe_utils.py` (stages) and `make_common.py` (`make_*.py`): shared code. `fold_level_tests.py`, `nb_ratio_recompute.py`:
   intervals over the folds. `make_*.py`: tables, figures and numbers of the paper.
-- `kaggle_*/`, `run_chain*.sh`, `colab*`, `vbctl.sh`, `keepalive.sh`: how the runs were launched on Kaggle and Colab,
+- `kaggle_*/` (`kaggle_m1.py`: driver of `kaggle_m1*/`), `run_chain*.sh` (common part: `chain_lib.sh`), `colab*`, `vbctl.sh`, `keepalive.sh`: how the runs were launched on Kaggle and Colab,
   kept for the record; they depend on our machines.

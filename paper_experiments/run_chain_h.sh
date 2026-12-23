@@ -1,15 +1,9 @@
 #!/bin/bash
 # Chain H (MILK10k + classic split benchmarks) on a fresh A100 VM:  bash vbctl.sh launch chain 'bash run_chain_h.sh'
 cd "$(dirname "$0")"
-L=/content/logs; mkdir -p $L /content/results /content/modelnet
-step() {
-  local n=$1; shift
-  echo "$(date +%H:%M:%S) start $n"
-  python -u "$@" > $L/$n.log 2>&1
-  local rc=$?
-  echo "$(date +%H:%M:%S) end $n (exit $rc)"
-}
-which aria2c > /dev/null || apt-get install -y -q aria2 > /dev/null 2>&1
+source chain_lib.sh
+mkdir -p /content/modelnet
+need aria2c aria2
 pip install -q peft open_clip_torch tenseal > /dev/null 2>&1
 step milk_prep s11_milk10k.py prepare
 step milk_feat s11_milk10k.py features

@@ -55,6 +55,9 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from pe_utils import atomic_npz as save_npz  # noqa: E402
+from s26_vb_sitefolds import site_draws  # noqa: E402
+
 RES = os.path.join(HERE, "..", "paper_results")
 ROOT = os.environ.get("PE_WS3", "/tmp/ws3")
 IN = os.environ.get("PE_WS_IN", "/kaggle/input/datasets/jucor1/worldstrat")
@@ -106,12 +109,6 @@ def cw(y, idx):
     return (c.sum() / (C * np.maximum(c, 1))).tolist()
 
 
-def save_npz(path, **arrays):
-    tmp = path + ".tmp.npz"
-    np.savez_compressed(tmp, **arrays)
-    os.replace(tmp, path)
-
-
 # ------------------------------------------------------------------ pack (Kaggle CPU kernel)
 def locate_spot():
     """hr_dataset/12bit/<AOI>/<AOI>_ps.tiff in the Kaggle copy -> dict AOI -> path."""
@@ -157,6 +154,8 @@ class Resumable:
 
 
 def pack(half):
+    import io
+    import tarfile
     from concurrent.futures import ThreadPoolExecutor
 
     import tifffile
@@ -200,9 +199,6 @@ def pack(half):
         SP.flush()
         np.save(f"{ROOT}/spot_seen.npy", seen)
         print("SPOT done", int(seen.sum()), "of", N, flush=True)
-    import io
-    import tarfile
-
     S2 = np.lib.format.open_memmap(f"{ROOT}/s2_{half}.npy", "w+", np.uint8, (N, 8, 13, 158, 158))
     seen = np.zeros((N, 8), bool)
     idx = {a: i for i, a in enumerate(aoi)}
@@ -321,7 +317,6 @@ def feats():
     from transformers import CLIPVisionModel
 
     D = Data()
-    allrev = np.tile(np.arange(16), (1, 1))
     for name, hf in ENC.items():
         pa, pb = f"{ROOT}/f_{name}_spot.npy", f"{ROOT}/f_{name}_s2rgb.npy"
         if os.path.exists(pa) and os.path.exists(pb):
@@ -337,7 +332,7 @@ def feats():
             ta = time.time() - t0
             for i in range(0, D.N, 8):
                 idx = np.arange(i, min(D.N, i + 8))
-                x = D.s2_b(idx, np.repeat(allrev, len(idx), 0), RGB, 224).flatten(0, 1)
+                x = D.s2_b(idx, np.tile(np.arange(16), (len(idx), 1)), RGB, 224).flatten(0, 1)
                 B[idx] = m(pixel_values=x).pooler_output.float().cpu().numpy().reshape(len(idx), 16, d)
         for path_, arr in ((pa, A), (pb, B)):  # atomic: a killed run never leaves a truncated array behind
             np.save(path_ + ".tmp.npy", arr)
@@ -550,10 +545,9 @@ def split(recipe, fold_ids):
 
     from pe_common import DEV, metrics_from_proba, save_json, seed_all
     from pe_split import _augment
+    from s30_clipl_lora import trainable_state, ws
 
     if recipe == "clipl_lora":  # 2 CLIP-L bottoms do not fit a T4 this way
-        from s30_clipl_lora import ws
-
         return ws(fold_ids)
     cfg = RECIPES[recipe]
     D = Data()
@@ -614,7 +608,6 @@ def split(recipe, fold_ids):
         log, probs, t0 = [], {}, time.time()
         best, best_state, msgs, step = float("inf"), None, 0, 0
         nbytes = {"train": 0, "val": 0, "test": 0}  # fp16 payloads: training up + down, validation and test up only
-        trainable = {n for n, p in model.named_parameters() if p.requires_grad}
         ebs = 16 if recipe == "clipb_lora" else 32
 
         def record(tag, ep, eligible):
@@ -627,7 +620,7 @@ def split(recipe, fold_ids):
                 nbytes["val"] += 2 * d_up * len(va)
                 if rec["val_loss"] < best:
                     best = rec["val_loss"]
-                    best_state = {n: v.detach().clone() for n, v in model.state_dict().items() if n in trainable or "running" in n or "num_batches" in n}
+                    best_state = trainable_state(model)
                     rec["best"] = True
             p = F.softmax(predict(model, te, ebs), 1).cpu().numpy()
             rec.update({f"test_{a}": v * 100 for a, v in metrics_from_proba(y[te], p).items()})
@@ -667,18 +660,17 @@ def split(recipe, fold_ids):
                 sched.step()
             print(f"{recipe} f{k} ep {ep + 1} train loss {tot / max(n, 1):.4f}", flush=True)
             record(f"ep{ep + 1}", ep + 1, True)
-            out = {"recipe": recipe, "cfg": {a: v for a, v in cfg.items()}, "fold": k, "n_train": int(len(tr)), "n_val": int(len(va)),
+            out = {"recipe": recipe, "cfg": dict(cfg), "fold": k, "n_train": int(len(tr)), "n_val": int(len(va)),
                    "n_test": int(len(te)), "steps_per_epoch": steps_per_epoch, "embedding_dims": [model.a.dim, model.b.dim], "log": log,
                    "trainable_params": int(sum(p.numel() for p in model.parameters() if p.requires_grad)),
                    "peak_mem_gb": torch.cuda.max_memory_allocated() / 1e9 if DEV.type == "cuda" else 0.0, "gpu": GPU(), "done": False}
             save_npz(pz, te=te, y=y[te], **probs)
             save_json(os.path.basename(path), out)
+        sel = f"ep{cfg['epochs']}"  # last epoch
         if cfg["val"]:
             model.load_state_dict(best_state, strict=False)
-            p = F.softmax(predict(model, te, ebs), 1).cpu().numpy()
             sel = [r for r in log if r.get("best")][-1]["tag"]
-        else:
-            p, sel = F.softmax(predict(model, te, ebs), 1).cpu().numpy(), f"ep{cfg['epochs']}"  # last epoch
+        p = F.softmax(predict(model, te, ebs), 1).cpu().numpy()
         probs["final"] = p.astype(np.float16)
         nbytes["test"] = 2 * d_up * len(te)  # one inference pass on the test areas
         out.update({"final": {a: v * 100 for a, v in metrics_from_proba(y[te], p).items()}, "final_from": sel, "messages_total": msgs,
@@ -694,12 +686,10 @@ def split(recipe, fold_ids):
 # ------------------------------------------------------------------ FedOnce
 def fedonce(method, epochs=100, bs=256):
     import torch
-    import torch.nn as nn
     import torch.nn.functional as F
-    from scipy.optimize import linear_sum_assignment
 
     from pe_common import DEV, metrics_from_proba, predict_proba, save_json, seed_all, summarize, train_head
-    from s3_baselines import nt_xent, resnet18, simclr_view
+    from s3_baselines import resnet18, ssl_trainer
 
     D = Data()
     y, f, _ = labels_folds()
@@ -710,13 +700,7 @@ def fedonce(method, epochs=100, bs=256):
     for party, c_in, crop in (("spot", 3, 176), ("s2", 13, 128)):
         seed_all(100 + (party == "s2"))
         enc = resnet18(c_in).to(DEV).to(memory_format=torch.channels_last)
-        proj = nn.Linear(512, dim).to(DEV) if nat else nn.Sequential(nn.Linear(512, 512), nn.ReLU(), nn.Linear(512, 128)).to(DEV)
-        if nat:
-            targets = F.normalize(torch.randn(D.N, dim, device=DEV), dim=1)
-            assign = torch.randperm(D.N, device=DEV)
-        opt = torch.optim.Adam(list(enc.parameters()) + list(proj.parameters()), lr=1e-3, weight_decay=1e-5)
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs * (D.N // bs))
-        scaler = torch.amp.GradScaler()
+        proj, step = ssl_trainer(enc, D.N, nat, epochs * (D.N // bs), crop)
         rng = np.random.default_rng(7)
         t0 = time.time()
 
@@ -732,25 +716,7 @@ def fedonce(method, epochs=100, bs=256):
             for i in range(0, D.N - bs + 1, bs):  # every area, no labels (transductive)
                 bi = np.sort(perm[i : i + bs])
                 x = load(bi, rng.integers(0, 16, len(bi)))
-                bt = torch.as_tensor(bi, device=DEV)
-                if nat:
-                    with torch.autocast("cuda", dtype=torch.float16):
-                        z = F.normalize(proj(enc(simclr_view(x, crop))).float(), dim=1)
-                    if ep % 3 == 0:
-                        T = targets[assign[bt]]
-                        r, c = linear_sum_assignment(-(z.detach() @ T.T).cpu().numpy())
-                        assign[bt[torch.as_tensor(r, device=DEV)]] = assign[bt][torch.as_tensor(c, device=DEV)]
-                    loss = ((z - targets[assign[bt]]) ** 2).sum(1).mean()
-                else:
-                    with torch.autocast("cuda", dtype=torch.float16):
-                        z1, z2 = proj(enc(simclr_view(x, crop))), proj(enc(simclr_view(x, crop)))
-                    loss = nt_xent(z1.float(), z2.float())
-                opt.zero_grad(set_to_none=True)
-                scaler.scale(loss).backward()
-                scaler.step(opt)
-                scaler.update()
-                sched.step()
-                tot += loss.item()
+                tot += step(x, torch.as_tensor(bi, device=DEV), ep)
             if ep % 10 == 9 or ep == 0:
                 print(f"fedonce-{method} {party} ep {ep + 1} loss {tot / (D.N // bs):.3f} ({time.time() - t0:.0f}s)", flush=True)
         secs[party] = time.time() - t0
@@ -821,17 +787,14 @@ def analysis(rdir):
         return 100 * (pred == y[idx]).mean(), 100 * f1_score(y[idx], pred, average="macro", labels=list(range(C)))
 
     out["scores"] = {k: dict(zip(("acc", "f1"), score(P, np.arange(len(y))))) for k, P in oof.items()}
-    rng = np.random.default_rng(0)
-    members = [np.where(grp == s)[0] for s in range(grp.max() + 1)]
-    draws = [np.concatenate([members[s] for s in rng.integers(0, len(members), len(members))]) for _ in range(10000)]
+    draws = site_draws(grp)
 
     def compare(ref, keys):  # paired site bootstrap of score(k) - score(ref)
         pr = oof[ref]
         cmp = {}
         for k in keys:
             P = oof[k]
-            d = [np.subtract(score(P, ix), score(pr, ix)) for ix in draws]
-            d = np.array(d)
+            d = np.array([np.subtract(score(P, ix), score(pr, ix)) for ix in draws])
             full = np.subtract(score(P, np.arange(len(y))), score(pr, np.arange(len(y))))
             lo, hi = np.percentile(d, 2.5, 0), np.percentile(d, 97.5, 0)
             cmp[k] = {"d_acc": float(full[0]), "d_acc_ci": [float(lo[0]), float(hi[0])], "d_f1": float(full[1]), "d_f1_ci": [float(lo[1]), float(hi[1])],

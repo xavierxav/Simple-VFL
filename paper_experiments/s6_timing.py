@@ -18,7 +18,7 @@ N_TOTAL = 3142 + 785
 
 
 def time_encoder(name, data, n=3142, chunk=256):
-    fn, _ = build(name)
+    fn = build(name)
     load = lambda idx: torch.from_numpy(np.stack([np.load(f"{data}/satellite_party0_train_{i}.npy") for i in idx]).astype(np.float32))  # noqa: E731
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
         fn(load(range(64)).to(DEV))  # warm-up

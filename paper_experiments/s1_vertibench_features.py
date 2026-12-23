@@ -88,7 +88,7 @@ _HF_CACHE = {}
 
 
 def build(name):
-    """Return fn(x13)->[B,d] features, plus output dim."""
+    """Return fn(x13)->[B,d] features."""
     from transformers import AutoConfig, AutoModel
 
     def hf_model(path):
@@ -104,33 +104,33 @@ def build(name):
     }
     if name in hf:
         m = hf_model(hf[name])
-        return (lambda x: m(prep(x, RGB, 168)).pooler_output), None
+        return lambda x: m(prep(x, RGB, 168)).pooler_output
     if name == "dinov2_g_4comp":
         m = hf_model(hf["dinov2_g"])
 
         def fn(x):
             return torch.cat([m(prep(x, g, 168)).pooler_output for g in GROUPS], 1)
 
-        return fn, None
+        return fn
     if name == "dinov2_b_random":
         torch.manual_seed(0)
         m = AutoModel.from_config(AutoConfig.from_pretrained(hf["dinov2_b"])).to(DEV).eval()
-        return (lambda x: m(prep(x, RGB, 168)).pooler_output), None
+        return lambda x: m(prep(x, RGB, 168)).pooler_output
     if name == "clip_l14":
         from transformers import CLIPVisionModel
 
         m = CLIPVisionModel.from_pretrained("openai/clip-vit-large-patch14").to(DEV).eval()
-        return (lambda x: m(pixel_values=prep(x, RGB, 224)).pooler_output), None
+        return lambda x: m(pixel_values=prep(x, RGB, 224)).pooler_output
     if name == "resnet50_in1k":
         import timm
 
         m = timm.create_model("resnet50.a1_in1k", pretrained=True, num_classes=0).to(DEV).eval()
-        return (lambda x: m(prep(x, RGB, 224))), None
+        return lambda x: m(prep(x, RGB, 224))
     if name == "ssl4eo_vits16":  # Sentinel-2 SSL backbone (13 bands), best effort
         from torchgeo.models import ViTSmall16_Weights, vit_small_patch16_224
 
         m = vit_small_patch16_224(weights=ViTSmall16_Weights.SENTINEL2_ALL_DINO).to(DEV).eval()
-        return (lambda x: m(prep(x, list(range(13)), 224))), None
+        return lambda x: m(prep(x, list(range(13)), 224))
     raise ValueError(name)
 
 
@@ -152,7 +152,7 @@ def main():
     fns = {}
     for b in todo:
         try:
-            fns[b], _ = build(b)
+            fns[b] = build(b)
             print("loaded", b, flush=True)
         except Exception as e:  # optional backbones must not kill the run
             print("!! could not load", b, repr(e), flush=True)

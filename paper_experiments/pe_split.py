@@ -11,7 +11,6 @@ with <vit> in {dinov2_s, dinov2_b, clip_b16}.  Communication is counted as in sp
 sends the K party embeddings up and their gradients down (half precision), every evaluation pass the embeddings.
 """
 
-import copy
 import os
 import time
 

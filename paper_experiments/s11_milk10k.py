@@ -20,13 +20,12 @@ import glob
 import os
 import subprocess
 import time
-import zipfile
 
 import numpy as np
 import pandas as pd
 import torch
 
-from pe_common import DEV, fmt, metrics_from_proba, predict_proba, robust_download, save_json, summarize, train_head
+from pe_common import DEV, class_weights, fmt, load_json, metrics_from_proba, predict_proba, robust_download, save_json, summarize, train_head
 
 ROOT = os.environ.get("PE_MILK", "/content/milk")
 SUF = "_demo" if os.environ.get("PE_MILK_GROUPS") == "demo" else ""  # result files of the demographic-grouped folds
@@ -168,11 +167,6 @@ CONFIGS = {"clin": ["clin"], "derm": ["derm"], "meta": ["meta"], "clin+derm": ["
 VARIANTS = [("mlp2", False), ("mlp2", True), ("linear", True)]  # (head, class-balanced loss)
 
 
-def class_weights(y, n):
-    c = np.bincount(y, minlength=n).astype(float)
-    return (c.sum() / (n * np.maximum(c, 1))).tolist()
-
-
 def zscore(X, tr):
     m, s = X[tr].mean(0), X[tr].std(0) + 1e-6
     return (X - m) / s
@@ -184,8 +178,7 @@ def heads(encoders):
     F = folds(y)
     meta = meta_features(les)
     hname = f"milk_heads{SUF}.json"
-    path = os.path.join(os.environ.get("PE_OUT", "/content/results"), hname)
-    res = __import__("json").load(open(path)) if os.path.exists(path) else {}
+    res = load_json(hname)
     res["n_lesions"], res["class_counts"], res["classes"] = int(len(y)), np.bincount(y, minlength=7).tolist(), CLASSES7
     res["fold_test_counts"] = [np.bincount(y[te], minlength=7).tolist() for _, _, te in F]
     yt = torch.as_tensor(y, device=DEV)
@@ -217,14 +210,10 @@ def fedonce(method, epochs=100, bs=256, res=128):
     without labels, on every lesion (transductive, which favours FedOnce), then uploads its features once; the label owner
     trains the 'clin+derm|mlp2|bal' head of the one-upload comparison on them (same folds, same seeds).  Views and the
     extracted features use 128 px (the 224 px photographs, resized), as the 13-band VertiBench version."""
-    import json
-
-    import torch.nn as nn
     import torch.nn.functional as Fn
-    from scipy.optimize import linear_sum_assignment
 
     from pe_common import seed_all
-    from s3_baselines import nt_xent, resnet18, simclr_view
+    from s3_baselines import resnet18, ssl_trainer
 
     les = lesions()
     y = les["dx7"].to_numpy()
@@ -244,38 +233,14 @@ def fedonce(method, epochs=100, bs=256, res=128):
             x = torch.from_numpy(np.ascontiguousarray(img[i : i + 512])).to(DEV).float() / 255
             X[i : i + 512] = ((Fn.interpolate(x, size=(res, res), mode="bilinear", antialias=True, align_corners=False) - mean) / std).half()
         enc = resnet18(3).to(DEV).to(memory_format=torch.channels_last)
-        proj = nn.Linear(512, dim).to(DEV) if nat else nn.Sequential(nn.Linear(512, 512), nn.ReLU(), nn.Linear(512, 128)).to(DEV)
-        if nat:
-            targets = Fn.normalize(torch.randn(N, dim, device=DEV), dim=1)
-            assign = torch.randperm(N, device=DEV)
-        opt = torch.optim.Adam(list(enc.parameters()) + list(proj.parameters()), lr=1e-3, weight_decay=1e-5)
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs * (N // bs))
-        scaler = torch.amp.GradScaler()
+        proj, step = ssl_trainer(enc, N, nat, epochs * (N // bs), res)
         for ep in range(epochs):
             enc.train()
             perm = torch.randperm(N, device=DEV)
             tot = 0.0
             for i in range(0, N - bs + 1, bs):  # every lesion, no labels
                 bi = perm[i : i + bs]
-                x = X[bi].float()
-                if nat:
-                    with torch.autocast("cuda", dtype=torch.float16):
-                        z = Fn.normalize(proj(enc(simclr_view(x, res))).float(), dim=1)
-                    if ep % 3 == 0:
-                        T = targets[assign[bi]]
-                        r, c = linear_sum_assignment(-(z.detach() @ T.T).cpu().numpy())
-                        assign[bi[torch.as_tensor(r, device=DEV)]] = assign[bi][torch.as_tensor(c, device=DEV)]
-                    loss = ((z - targets[assign[bi]]) ** 2).sum(1).mean()
-                else:
-                    with torch.autocast("cuda", dtype=torch.float16):
-                        z1, z2 = proj(enc(simclr_view(x, res))), proj(enc(simclr_view(x, res)))
-                    loss = nt_xent(z1.float(), z2.float())
-                opt.zero_grad(set_to_none=True)
-                scaler.scale(loss).backward()
-                scaler.step(opt)
-                scaler.update()
-                sched.step()
-                tot += loss.item()
+                tot += step(X[bi].float(), bi, ep)
             if ep % 25 == 24 or ep == 0:
                 print(f"fedonce-{method} {part} ep {ep + 1} loss {tot / (N // bs):.3f} ({time.time() - t0:.0f}s)", flush=True)
         enc.eval()
@@ -295,8 +260,7 @@ def fedonce(method, epochs=100, bs=256, res=128):
         proba[te] = predict_proba(m, X[te]).cpu().numpy()
         runs.append(metrics_from_proba(y[te], proba[te]))
     name = f"milk_fedonce{SUF}.json"
-    path = os.path.join(os.environ.get("PE_OUT", "/content/results"), name)
-    res_ = json.load(open(path)) if os.path.exists(path) else {}
+    res_ = load_json(name)
     res_[method] = summarize(runs)
     res_[method].update({"head": "clin+derm|mlp2|bal", "party_pretrain_secs_all_parties": secs, "epochs": epochs, "batch_size": bs,
                          "feature_dim": dim, "resolution": res, "transductive": True, "messages": 1,
@@ -315,8 +279,7 @@ def split(kinds_list, epochs_of):
     F = folds(y)
     parties = [np.load(f"{ROOT}/img_clin.npy"), np.load(f"{ROOT}/img_derm.npy")]
     name = os.environ.get("PE_MILK_SPLIT_OUT", "milk_split")
-    path = os.path.join(os.environ.get("PE_OUT", "/content/results"), f"{name}.json")
-    res = __import__("json").load(open(path)) if os.path.exists(path) else {}
+    res = load_json(f"{name}.json")
     for kind in kinds_list:
         if kind in res:
             continue

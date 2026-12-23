@@ -37,7 +37,7 @@ elif A == "launch":
 elif A == "tail":
     n = os.environ.get("CTL_N", "40")
     print(sh(f"tail -n {n} /content/logs/{NAME}.log").stdout)
-    print("alive:", sh(f"pgrep -af 'bash -c' | grep -v pgrep | grep -c ."). stdout.strip(), "| python procs:", sh("pgrep -af 'python -u|python s' | grep -v pgrep | cut -c1-120").stdout.strip())
+    print("alive:", sh("pgrep -af 'bash -c' | grep -v pgrep | grep -c ."). stdout.strip(), "| python procs:", sh("pgrep -af 'python -u|python s' | grep -v pgrep | cut -c1-120").stdout.strip())
     print(sh("nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv,noheader; df -h /content | tail -1; free -g | sed -n 2p").stdout)
 elif A == "cat":
     print(open(os.environ["CTL_PATH"]).read()[-20000:])
