@@ -1,4 +1,9 @@
-# Results
+# Results of the 2024 library
+
+> **These are not the numbers of the paper.** They come from the 2024 pipeline (`simple_vfl`: float32 features, its own
+> preprocessing and splits). The paper, [arXiv:2612.37342](https://arxiv.org/abs/2612.37342), re-ran every experiment with
+> `paper_experiments/` at the encoders' native 224 px (on VertiBench's official split: DINOv2-g 84.2 %, CLIP-L 85.2 %,
+> reproduced SplitNN 81.1 %). Some conclusions differ: with the paper's protocol, logit heads bring no established gain over one upload.
 
 ## Main result: frozen foundation features for VFL
 
@@ -31,8 +36,6 @@ the fusion head and no gradient goes back to the party; in the late-fusion
 models the forward pass sends 4-d logits and the backward pass returns 4-d logit
 gradients. Raw images never leave the party. No secure aggregation, DP or
 encryption is implemented.
-
-> **Historical numbers.** The figures in this file come from the original 2024 pipeline (float32 features, its own preprocessing). The paper in `paper/` re-runs every experiment with `paper_experiments/` at the encoders' native 224 px with float16 uploads (VertiBench: DINOv2-g 84.2 %, CLIP-L 85.2 %, reproduced SplitNN 81.1 %); its tables are generated from `paper_results/`.
 
 | VertiBench setting | Parties/views | Input bands | Accuracy | AUC |
 |---|---:|---|---:|---:|

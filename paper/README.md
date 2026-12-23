@@ -1,26 +1,15 @@
-# Paper: Frozen Foundation Features for One-Shot VFL on Satellite Imagery
+# Paper sources
 
-LaTeX sources (Springer LNCS) are in `src/`; every number, table and figure comes from the JSON files in
-`../paper_results/`, through `../paper_experiments/make_assets2.py`.
-
-## Build the PDF
+LaTeX sources (Springer LNCS) of [arXiv:2612.37342](https://arxiv.org/abs/2612.37342), in `src/`. Every number, table
+and figure in `src/gen/` is generated from `../paper_results/`; do not edit these files by hand.
 
 ```bash
-python paper_experiments/make_assets2.py paper_results paper/src/gen   # tables, figures, macros
-cd paper/src && pdflatex main && bibtex main && pdflatex main && pdflatex main
+# from the repository root
+pip install numpy pandas scipy scikit-learn matplotlib
+for s in make_assets2 make_v4 make_sc1 make_frontier; do   # in this order
+    python paper_experiments/$s.py paper_results paper/src/gen
+done
+cd paper/src && pdflatex main && bibtex main && pdflatex main && pdflatex main   # LaTeX 2022 or later
 ```
 
-## Re-run the experiments (one GPU, Google Colab or any CUDA machine)
-
-| Script | What it produces | Time |
-|---|---|---|
-| `s1_vertibench_features.py` | VertiBench download, frozen features of 8 encoder configurations, thumbnails | 75 min (L4) |
-| `s2_vertibench_heads.py` | encoders, PCA/quantisation Pareto, parties, noise (`vb_*.json`) | 17 min (L4) |
-| `s3_baselines.py pack / splitnn / ssl` | full-resolution SplitNN and FedOnce-style SimCLR baselines | 6-11 min per SplitNN run, 10-16 min SimCLR (A100) |
-| `s4_inversion.py` | feature-inversion attack (`vb_inversion*.{json,npz}`) | 30 min (L4) |
-| `s6_timing.py` | encoder throughput (`vb_timing_<GPU>.json`) | 5 min |
-
-`run_chain.sh A|B|C` chains them on a fresh VM (A: s1, s2, s4, s6; B: baselines; C: RGB baselines + timing).
-`colab_ctl.py`, `vbctl.sh` and `keepalive.sh` drive a Colab runtime from a remote shell through the `colab` CLI
-(Colab Pro reclaims runtimes that have no client activity for about 30 minutes; `keepalive.sh` touches the runtime,
-harvests results and stops it when the chain is done).
+`make_review_html.py` and `make_review_diff.py` build an HTML reading copy and a comparison of two versions.

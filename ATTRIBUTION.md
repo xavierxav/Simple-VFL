@@ -25,3 +25,5 @@ Feature extraction uses DINOv2 through the Hugging Face `transformers` library. 
 - **UCI Credit Card Default**: [UCI Machine Learning Repository](https://archive.ics.uci.edu/dataset/350/default+of+credit+card+clients).
 - **WorldStrat**: [worldstrat.github.io](https://worldstrat.github.io/) / [GitHub](https://github.com/worldstrat/worldstrat).
 - **VertiBench**: [vertibench.xtra.science](https://vertibench.xtra.science/datasets/1/).
+- **MILK10k**: [doi.org/10.34970/648456](https://doi.org/10.34970/648456), by the MILK study team, CC BY-NC.
+  `benchmarks/milk10k.csv` holds its lesion and image identifiers with our folds, no image.

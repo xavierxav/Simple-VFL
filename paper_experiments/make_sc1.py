@@ -104,11 +104,22 @@ def fmt_bytes_auto(nbytes: float) -> str:
 
 
 def _nb_test(diffs) -> dict:
-    """Corrected resampled t-test (Nadeau & Bengio, 2003) using the repository implementation."""
+    """Corrected resampled t-test (Nadeau & Bengio, 2003), as s33_milk_unsup_adapt._nb_test (which needs torch)."""
     import numpy as np
-    from s33_milk_unsup_adapt import _nb_test as repo_nb_test
+    from scipy import stats
 
-    return repo_nb_test(np.asarray(diffs, dtype=float))
+    d = np.asarray(diffs, dtype=float)
+    k = len(d)
+    se = d.std(ddof=1) * np.sqrt(1.0 / k + 1.0 / (k - 2))  # one test, one validation, k-2 training folds
+    h = stats.t.ppf(0.975, k - 1) * se
+    return {
+        "per_fold": [round(float(x), 3) for x in d],
+        "mean": float(d.mean()),
+        "sd": float(d.std(ddof=1)),
+        "wins": int((d > 0).sum()),
+        "p": float(2 * stats.t.sf(abs(d.mean() / se), k - 1)) if se > 0 else 1.0,
+        "ci95": [float(d.mean() - h), float(d.mean() + h)],
+    }
 
 
 def macro(lines: list[str], name: str, val: str):

@@ -1,196 +1,92 @@
 # Simple-VFL
 
+[![arXiv](https://img.shields.io/badge/arXiv-2612.37342-b31b1b.svg)](https://arxiv.org/abs/2612.37342)
 [![CI](https://github.com/xavierxav/Simple-VFL/actions/workflows/ci.yml/badge.svg)](https://github.com/xavierxav/Simple-VFL/actions/workflows/ci.yml)
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Federated learning without the headache: each party sends its images' features once, and that's it.**
+Code, folds and results of **[Foundation Models and Natural Benchmarks for Image Vertical Federated Learning: When Is
+One Upload Enough?](https://arxiv.org/abs/2612.37342)** (Xavier Desprez and Oudom Kem, 2026).
 
-I built this during a 2024 research internship at CEA, where the question was
-practical: satellite images live with different owners, and nobody wants to
-ship pixels around or spend weeks passing activations back and forth. So I tried
-the simplest thing that could work — everybody runs the same frozen vision model
-(DINOv2) locally, uploads the features once, and a small head is trained on top.
-No federated backbone training, no round trips.
+In vertical federated learning (VFL), parties hold different views of the same entities. Image VFL is mostly evaluated on
+one image cut into pieces. We curate three benchmarks where each party holds its own observation, and compare the main
+VFL methods with a simple baseline, **FedOnce-FM**: each party uploads the features of a frozen public foundation model
+once, and the label owner trains a small head.
 
-It worked better than expected: **+1.30 points over the published baseline** on
-VertiBench's official test set. [Full tables and protocol details](RESULTS.md)
+## Results
 
-This repository was rebuilt in 2026 from the code and results of that 2024 CEA
-internship, with clean multi-seed evaluation, capacity-matched controls, and
-IPCC land-cover ablations.
+Mean over five folds, on the same folds for every method. VertiBench: accuracy (%); the others: macro F1 (%).
 
-## What this repo shows
+| Benchmark | Parties | Best method without a foundation encoder | FedOnce-FM, one upload | Split learning + LoRA, about 1,000 messages |
+|---|---|---:|---:|---:|
+| VertiBench Satellite | 16 satellite revisits | 78.0 | **82.3** | 82.9 |
+| WorldStrat | 2 satellite sensors | 55.3 | **57.9** | 58.6 |
+| MILK10k | clinical and dermoscopic photographs | 51.4 | **58.9** | 63.6 |
 
-- **One idea, carried through.** Frozen features + one upload + a small head.
-  The code runs end to end and the result holds over multiple seeds.
-- **Honest ablations.** A capacity-matched control and a few-round logits
-  variant for lower-trust settings.
-- **A second, exploratory benchmark.** A two-sensor SPOT + Sentinel setup on
-  WorldStrat, with IPCC labels.
+- The parties of natural benchmarks complement each other far less than the four quadrants of a CIFAR-100 image.
+- No tested method without a foundation encoder beats FedOnce-FM on the primary metric. The lead is established on
+  VertiBench; on the two others, the 95 % interval includes zero.
+- Adapting the encoder by split learning brings at most a small gain on VertiBench (under 2 points), and an uncertain one
+  on WorldStrat. It helps on dermatology, where adapting each encoder locally, without labels, before one upload comes
+  within 1 point of it (exploratory).
 
-## How it works
+FedOnce-FM uses CLIP ViT-L/14 on satellites and DINOv2 ViT-B/14 on MILK10k, the same encoder as split learning + LoRA.
+Intervals and all other comparisons are in the paper.
 
-```mermaid
-flowchart LR
-    subgraph P1["Party 1"]
-        A1["Local images"] --> A2["Frozen DINOv2"] --> A3["1536-d feature"]
-    end
-    subgraph P2["Party 2"]
-        B1["Local images"] --> B2["Frozen DINOv2"] --> B3["1536-d feature"]
-    end
-    A3 -->|"one upload"| C["Coordinator head"]
-    B3 -->|"one upload"| C
-    C --> D["Prediction"]
-```
+![Score against bytes exchanged per training sample](paper/src/gen/fig_frontier.png)
 
-The one-shot path: each party uploads its 1536-d DINOv2 feature once, and later
-head epochs stay at the coordinator. In the 16-view benchmark, each revisit is
-its own party; the two-sensor benchmark adds one SPOT party. A separate
-two-party variant trains local encoders and averages Sentinel vectors before
-sending; that path is iterative and reported separately.
+An upload of plain features is not private: an attacker who holds the candidate images can link each upload to its image
+(Sec. 6 of the paper).
 
-For DINOv2 ViT-g/14, one image becomes a 1536-dimensional feature (6 KiB in
-float32). Sixteen Sentinel views therefore mean **96 KiB per location sent
-once**, rather than repeatedly exchanging activations during head training.
-That is about **100× smaller** than sending the full 12-band patches, or ~24×
-smaller against an equivalent 3-band RGB input.
+## Use the benchmarks
 
-One could object that one-shot VFL trades privacy for convenience: a 1536-d
-feature is not a raw image, but it is still a rich representation. We therefore
-also evaluate a **few-round** variant: each view sends only four logits per
-round. With 16 Sentinel views plus SPOT that is 68 scalars (272 B), never a full
-feature. This gives SplitNN-like exposure
-—no raw pixels, no complete feature vectors—while every message stays far
-smaller than an activation tensor. The price is iteration: a few rounds instead
-of one.
+[`benchmarks/`](benchmarks/) holds the folds of the three benchmarks, their protocol and reference scores. Images come
+from their original authors.
 
-### Few-round protocol
+## Reproduce the paper
 
-```mermaid
-flowchart LR
-    subgraph P1["Party 1 — SPOT"]
-        A1["Local images"] --> A2["Frozen DINOv2"]
-        A2 --> A3["SPOT encoder"]
-        A3 --> A4["4 logits"]
-    end
-    subgraph P2["Parties 2–17 — Sentinel"]
-        B1["16 local images"] --> B2["Frozen DINOv2"]
-        B2 --> B3["Shared Sentinel encoder"]
-        B3 --> B4["4 logits per view"]
-    end
-    A4 -->|"4 logits"| C["Coordinator: weighted sum"]
-    B4 -->|"4 logits"| C
-    C --> D["Prediction"]
-```
-
-The coordinator returns gradients for the four logits to each party.
-
-Each party sends four numbers per round instead of a 1000-d vector or a full
-feature; only logits and their gradients cross the wire.
-
-Which protocol fits depends on the setting. With a trusted coordinator, one-shot
-is simplest and cheapest. With less trust, few-round keeps raw pixels and full
-features local—and in our runs it is both more accurate and faster to converge
-than a classic SplitNN.
-
-The central training loop in this repository simulates the post-upload stage;
-the communication payload is calculated from tensor sizes, not measured over a
-network.
-
-To our knowledge, this one-shot, frozen-feature setup has not yet been evaluated
-on an open satellite VFL benchmark.
-
-## Why a new image-VFL benchmark?
-
-Real datasets with vertically held images are hard to obtain. Many image-VFL
-benchmarks work around this by cutting one image into patches or channel groups
-and assigning the pieces to artificial parties. That is useful for testing
-algorithms, but it is not a natural model of separate data owners.
-
-**VertiBench** is the closest public satellite VFL benchmark we know: it treats
-16 Sentinel revisits of the same WorldStrat locations as parties. We use it as
-a reference, then build a sensor-level benchmark on WorldStrat: one party holds
-high-resolution **SPOT** imagery and another holds **Sentinel-2** revisits.
-Different sensors make a more natural division of views between parties.
-
-We also use WorldStrat's **IPCC land-cover labels**, rather than relying only on
-provider-name labels: on IPCC, the one-shot 16-view Sentinel model reaches
-**77.93 ± 0.52% / 94.13 ± 0.53 AUC** (5 seeds).
-
-## Results at a glance
-
-> **Historical numbers.** The figures in this section and above come from the original 2024 pipeline (float32 features, its own preprocessing). The paper in `paper/` re-runs every experiment with `paper_experiments/` at the encoders' native 224 px with float16 uploads (VertiBench: DINOv2-g 84.2 %, CLIP-L 85.2 %, reproduced SplitNN 81.1 %); its tables are generated from `paper_results/`.
-
-| Experiment | Result | Comparison |
-|---|---:|---|
-| VertiBench, one-shot frozen DINOv2 + central MLP | **82.47 ± 0.70% accuracy** / 95.08 ± 0.17 AUC | Published SplitNN 81.17 ± 0.35% on 13 bands; our run uses 3 RGB bands (5 seeds) |
-| WorldStrat IPCC, one-shot Sentinel features | 77.93 ± 0.52% accuracy / 94.13 ± 0.53 AUC | One upload of frozen features (5 seeds) |
-| WorldStrat IPCC, two-party SPOT + mean Sentinel | 77.42 ± 0.72% accuracy / 94.81 ± 0.21 AUC | Local encoders trained; iterative (5 seeds) |
-| WorldStrat IPCC, SPOT + Sentinel late fusion | 78.00 ± 0.55% accuracy / **95.04 ± 0.14 AUC** | Additional iterative protocol; not the one-shot method (5 seeds) |
-
-On the same VertiBench task and official test set, our five-seed one-shot run
-reaches **82.47 ± 0.70% accuracy**, **+1.30 points** over the published
-81.17 ± 0.35% SplitNN baseline, while using only three RGB bands and a frozen
-foundation model.
-
-The two-party sensor variant (SPOT encoder plus the locally averaged Sentinel
-encoder output) is within 0.6 point of the late-fusion version; it trains local
-encoders, so it is iterative too. A capacity-matched one-view control, with a
-24.6M-parameter head instead of 1.5M, stays at 80.54% on `sources` and 72.60% on
-IPCC: widening the head does not reproduce the gain of the 16 views.
-
-The logit-only variant is cheap in epochs as well: after 10 epochs it reaches
-**77.96%** on IPCC, above the feature-level SplitNN's 76.50%. On validation, epoch 10 (77.94%)
-already edges past feature-level SplitNN's best (77.84%, around epoch 20). SplitNN starts at
-46.9% and ends lower.
-
-## Quickstart
+Every table, figure and number is generated from the result files in the repository, without a GPU or a dataset:
 
 ```bash
-git clone https://github.com/xavierxav/Simple-VFL.git
-cd Simple-VFL
-python -m venv .venv && source .venv/bin/activate
+pip install numpy pandas scipy scikit-learn matplotlib
+for s in make_assets2 make_v4 make_sc1 make_frontier; do
+    python paper_experiments/$s.py paper_results paper/src/gen
+done
+```
+
+| Folder | Content |
+|---|---|
+| [`benchmarks/`](benchmarks/) | folds and protocol |
+| [`paper/`](paper/) | LaTeX sources, and how to build the PDF |
+| [`paper_experiments/`](paper_experiments/) | one script per experiment, with its purpose and usage |
+| [`paper_results/`](paper_results/) | raw results and predictions |
+
+## The 2024 library
+
+The `simple_vfl` package is the earlier code of this project, from a 2024 internship at CEA: a small PyTorch and Hydra
+implementation of SplitNN, late fusion and one-shot feature upload. Its numbers ([RESULTS.md](RESULTS.md)) come from
+another pipeline and other splits; **for any comparison, use those of the paper**.
+
+```bash
+git clone https://github.com/xavierxav/Simple-VFL.git && cd Simple-VFL
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install -e .
-cp .env.example .env  # set DATA_ROOT
-
-simple-vfl --config-name=satellite \
-    +experiment_satellite_features=sentinel
+simple-vfl --config-name=credit epochs=2 batch_size=128   # smoke test, needs no data
 ```
 
-The smoke test needs no data:
+Data, configurations and protocols: [technical guide](docs/TECHNICAL.md).
 
-```bash
-simple-vfl --config-name=credit epochs=2 batch_size=128
+## Citation
+
+```bibtex
+@article{desprez2026foundation,
+  title   = {Foundation Models and Natural Benchmarks for Image Vertical Federated Learning: When Is One Upload Enough?},
+  author  = {Desprez, Xavier and Kem, Oudom},
+  journal = {arXiv preprint arXiv:2612.37342},
+  year    = {2026}
+}
 ```
 
-Pre-extracted WorldStrat features and VertiBench arrays are available on
-[Hugging Face](https://huggingface.co/datasets/xavvierxav/L1C_dataset) (~8.6 GB).
-See the [data and setup guide](docs/TECHNICAL.md#data) before running satellite
-experiments.
+## License
 
-## In this repository
-
-- Frozen DINOv2 feature extraction and satellite VFL experiments.
-- Concatenation, late-fusion, mean-logit and shared-encoder models.
-- WorldStrat POI-grouped evaluation splits.
-- Hydra configs, multi-seed runs, TensorBoard, tests and CI (Python 3.10–3.12).
-
-| Read next | |
-|---|---|
-| [RESULTS.md](RESULTS.md) | Full tables, ablations, IPCC analysis and caveats |
-| [Technical guide](docs/TECHNICAL.md) | One-shot protocol, architecture, data, configs and reproduction |
-| [ATTRIBUTION.md](ATTRIBUTION.md) | Code and data attribution |
-
-The project is research code: experiments run in a single process and the
-one-time upload is represented by an analytical payload estimate, not a
-network transport or a security guarantee.
-
-## License and thanks
-
-The original code is MIT-licensed; third-party code and data retain their own
-terms. See [ATTRIBUTION.md](ATTRIBUTION.md) for details. Thanks to the VFLAIR,
-WorldStrat, DINOv2, VertiBench and UCI Credit Card teams.
-
-Xavier Desprez — [github.com/xavierxav](https://github.com/xavierxav)
+The original code is under the MIT license; third-party code and data keep their own terms
+([ATTRIBUTION.md](ATTRIBUTION.md)).

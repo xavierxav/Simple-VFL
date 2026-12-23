@@ -1,9 +1,10 @@
-# Technical details
+# Technical guide of the 2024 library
 
-Everything that would otherwise bloat the [README](../README.md): architecture,
-protocol vocabulary, communication budget, data layout, configuration,
-reproduction, related work and limitations. Numbers live in
-[RESULTS.md](../RESULTS.md).
+This page describes the `simple_vfl` package and its 2024 experiments, not the
+paper ([arXiv:2612.37342](https://arxiv.org/abs/2612.37342)), whose code is in
+[`paper_experiments/`](../paper_experiments/). It covers architecture, protocol
+vocabulary, communication budget, data layout, configuration, reproduction,
+related work and limitations. Numbers live in [RESULTS.md](../RESULTS.md).
 
 ## One-shot feature-upload protocol
 
@@ -268,11 +269,11 @@ Closest prior art, and why it does not already cover this benchmark:
 WorldStrat (NeurIPS 2022) provides the SPOT + Sentinel imagery. We do not claim
 the first VFL benchmark, the first foundation-model VFL method, or the first
 frozen-backbone VFL result. The claim is the combination and its measured
-communication cost, dated and scope-limited in the README.
+communication cost, dated and scope-limited in [RESULTS.md](../RESULTS.md).
 
 ## Reproducibility manifest
 
-- **Code**: `main` is the single public commit `9f8df67`. Five-seed VertiBench,
+- **Code**: at the time of these runs, `main` was the single public commit `9f8df67`. Five-seed VertiBench,
   IPCC, and simplified-IPCC runs were executed against the preceding root
   snapshot `58267cb`; this commit adds documentation, comments, and reproduction
   scripts without changing the model/training code. Sources runs and original

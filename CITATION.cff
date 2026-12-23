@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this code or the benchmark folds, please cite the paper."
+title: "Simple-VFL"
+type: software
+license: MIT
+repository-code: "https://github.com/xavierxav/Simple-VFL"
+authors:
+  - family-names: Desprez
+    given-names: Xavier
+  - family-names: Kem
+    given-names: Oudom
+preferred-citation:
+  type: article
+  title: "Foundation Models and Natural Benchmarks for Image Vertical Federated Learning: When Is One Upload Enough?"
+  authors:
+    - family-names: Desprez
+      given-names: Xavier
+    - family-names: Kem
+      given-names: Oudom
+  journal: "arXiv preprint arXiv:2612.37342"
+  year: 2026
+  url: "https://arxiv.org/abs/2612.37342"
